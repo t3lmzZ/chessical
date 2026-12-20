@@ -1,0 +1,6 @@
+# Engine binaries are attached to GitHub Releases, not committed
+*.exe
+
+# Leftovers of a profile-guided build run in this folder
+*.gcda
+*.gcno

@@ -1,0 +1,113 @@
+# Chessical
+
+**An exact, fast, full-width chess engine.** Every completed iteration of depth *D* reports exactly the score that a plain minimax search of depth *D* computes. All of the engine's speed comes from finding that same value faster, never from searching less.
+
+Chessical is a UCI engine in a single C++20 file. It is based on [Leorik 1.0](https://github.com/lithander/Leorik) by Thomas Jahn: it uses the same evaluation (tapered piece-square tables), move generator and quiescence search.
+
+## What "exact" means
+
+The search is **full width**. It has no null move, no late move reductions, no futility, delta or SEE pruning and no extensions. The value of a position at depth *D* is defined exactly like a textbook minimax search:
+
+- negamax over all legal moves down to depth *D*, with quiescence search at the leaves;
+- checkmate scores `ply - 9999`, stalemate scores 0;
+- a position from the game history that comes up again inside the search is a draw.
+
+The transposition table only ends a search with an entry that was searched to exactly the same remaining depth, under the same game history. Only the best move can differ from another exact search, and only among moves with exactly the same score.
+
+**This is checked, not assumed.** The built-in `verify` command searches 44 test positions and compares every completed iteration with an independent, deliberately simple reference search. That reference is plain alpha-beta without a hash table, plus true minimax with no cutoffs at all for the low depths. The released build passes it with 1, 12 and 16 threads without a single mismatch: at depths 7 and 8 on all 44 positions, and at depth 9 on 14 of them.
+
+This makes Chessical a tool for exact values at a given depth: for checking other engines, for teaching, and for experiments. Because it never prunes, it reaches lower depths in the same time than engines that do, so it is not built to compete in playing strength.
+
+## Speed
+
+Measured on an Intel Core i5-13450HX (6 performance + 4 efficiency cores, 16 threads, Windows 11), built with `build.ps1`, using the built-in `bench` command:
+
+| Test | Plain C++ port of Leorik 1.0 | Chessical |
+|---|---|---|
+| 1 thread, depth 9 | 6.5 s | 3.4 s |
+| 16 threads, depth 10 | 51.3 s | 3.2 s |
+
+With 16 threads, depth 11 is reached 7.7× faster than with one thread (8.9 s against 68.7 s), and the threads search only about 1.2× the nodes of one thread. They don't slow each other down: with 16 threads the engine searches up to 250 million nodes per second, as many as 16 independent single-thread engines on that machine.
+
+Where the speed comes from, without changing any result:
+
+- **Alpha-beta with principal variation search** and an exact, lock-free transposition table (64-byte buckets of 4 entries).
+- **Cooperative multithreading** in the spirit of ABDADA:
+  - threads defer subtrees that another thread is searching right now;
+  - a thread leaves a subtree as soon as the hash table shows that another thread has already finished one of its ancestors;
+  - threads at the same principal-variation node share the best score found so far;
+  - the threads live as long as the engine, so a search with 16 threads starts in about 0.1 ms.
+- **Enhanced transposition cutoffs** and exact leaf shortcuts. Most quiescence nodes stand pat at once, and their score follows from the incremental evaluation without playing the move.
+- **Memory-latency hiding.** Hash table buckets are prefetched several moves before they are needed: siblings two moves ahead, and the first grandchild of the next sibling.
+- **One executable for every x86-64 CPU** with four instruction-set levels, chosen at start-up, and **profile-guided optimization**.
+
+## Using it
+
+Download `chessical.exe` from the [Releases](https://github.com/t3lmzZ/chessical/releases) page (Windows, x86-64) and add it to any UCI chess GUI, for example Arena, Cute Chess, BanksiaGUI or En Croissant.
+
+UCI options:
+
+| Option | Default | |
+|---|---|---|
+| `Hash` | 1024 | hash table size in MB |
+| `Threads` | logical processors − 2 | search threads; using all logical processors is about 5% faster but leaves none free |
+| `Clear Hash` | | empties the hash table |
+
+Extra console commands:
+
+| Command | |
+|---|---|
+| `bench [depth] [all]` | searches 5 positions (`all`: the 44 positions of the verify suite) and prints nodes and time |
+| `verify [depth] [minimaxDepth] [keepHash] [first] [count]` | checks every completed iteration against the reference search; default `verify 6 3 0` |
+| `perft N` | counts the leaf nodes of the move tree to depth N |
+| `wait` | blocks until the running search has finished (for scripts) |
+
+## Building from source
+
+You need GCC 12 or newer. On Windows, install [MSYS2](https://www.msys2.org/), start the "MSYS2 UCRT64" shell once and run:
+
+```
+pacman -S mingw-w64-ucrt-x86_64-gcc
+```
+
+Then, in PowerShell in the folder with `chessical.cpp`:
+
+```powershell
+.\build.ps1
+```
+
+This is a profile-guided build. It takes about two minutes and gives a 5–10% faster engine. `-Verify` also runs `verify 7 3 0` afterwards, `-NoPgo` does a single quick compile, and `-CompilerBin <folder>` points to a g++ outside `C:\msys64`. A plain build without the script:
+
+```
+g++ -std=c++20 -O3 -DNDEBUG -static -pthread chessical.cpp -o chessical.exe
+```
+
+Don't add `-march=native`. The baseline build must run on every x86-64 CPU, and the faster builds get their instruction sets from `#pragma`s in the source. The source also has Linux code paths, but only the Windows build has been tested.
+
+### CPU dispatch
+
+The engine prints the level it picked at start-up and in its UCI name, for example `Chessical 1.0 [x86-64-v3+pext]`.
+
+| Level | Instructions | CPUs |
+|---|---|---|
+| `x86-64-v3+pext` | AVX2, BMI2, PEXT slider tables | Intel Haswell and newer, AMD Zen 3 and newer |
+| `x86-64-v3` | AVX2, BMI2, no PEXT | AMD Zen 1 to Zen 2, where PEXT is very slow |
+| `x86-64-v2` | SSE4.2, POPCNT | Intel Nehalem to Ivy Bridge, AMD Bulldozer family |
+| `x86-64` | SSE2 | any other x86-64 CPU |
+
+To test a level, run `chessical.exe --arch=x86-64-v2` or set the environment variable `CHESSICAL_ARCH`. A level the CPU can't run is refused.
+
+### Large pages (optional)
+
+With normal 4 KB pages nearly every hash table probe also misses the CPU's address-translation cache. On Windows, large pages need the "Lock pages in memory" user right:
+
+- **Windows Pro and Enterprise:** grant it in `secpol.msc` under Local Policies → User Rights Assignment.
+- **Windows Home:** run `enable-large-pages.ps1` once in a PowerShell started as administrator. `-Status` shows whether the right is active and `-Remove` takes it away again.
+
+Then sign out and in again. The start-up line `info string Hash 1024 MB, large pages yes` shows that it worked.
+
+## Credits and license
+
+Chessical started as a C++ port of [Leorik](https://github.com/lithander/Leorik) 1.0, a C# engine by Thomas Jahn. The evaluation, move generator and quiescence search are his work. The speed work, the parallel search and the verification were added in Chessical. The plain port it started from is kept unchanged in [`original/leorik.cpp`](original/leorik.cpp), for comparison: it is the "plain C++ port" in the speed table.
+
+Released under the MIT License, see [LICENSE](LICENSE).
