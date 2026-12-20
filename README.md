@@ -4,6 +4,8 @@
 
 Chessical is a UCI engine in a single C++20 file. It is based on [Leorik 1.0](https://github.com/lithander/Leorik) by Thomas Jahn: it uses the same evaluation (tapered piece-square tables), move generator and quiescence search.
 
+**Website:** [t3lmzz.github.io/chessical](https://t3lmzz.github.io/chessical/) · **Download:** [chessical.exe](https://github.com/t3lmzZ/chessical/releases/latest/download/chessical.exe) (Windows, any x86-64 CPU)
+
 ## What "exact" means
 
 The search is **full width**. It has no null move, no late move reductions, no futility, delta or SEE pruning and no extensions. The value of a position at depth *D* is defined exactly like a textbook minimax search:
