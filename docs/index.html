@@ -9,7 +9,33 @@
 <meta property="og:title" content="Chessical, an exact full-width chess engine">
 <meta property="og:description" content="Every completed depth is exactly the plain minimax value. 16 threads reach depth 10 in 3.2 seconds. Free, MIT license, Windows x86-64.">
 <meta property="og:url" content="https://t3lmzz.github.io/chessical/">
+<meta property="og:site_name" content="Chessical">
+<meta name="twitter:card" content="summary">
+<meta name="author" content="t3lmzZ">
+<link rel="canonical" href="https://t3lmzz.github.io/chessical/">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "Chessical",
+  "alternateName": "Chessical chess engine",
+  "description": "A free UCI chess engine whose every completed depth reports exactly the score of a plain minimax search, found with alpha-beta, an exact hash table and up to 16 cooperating threads.",
+  "applicationCategory": "GameApplication",
+  "applicationSubCategory": "Chess engine",
+  "operatingSystem": "Windows",
+  "softwareVersion": "1.0",
+  "url": "https://t3lmzz.github.io/chessical/",
+  "downloadUrl": "https://github.com/t3lmzZ/chessical/releases/latest/download/chessical.exe",
+  "fileSize": "3.5 MB",
+  "license": "https://opensource.org/licenses/MIT",
+  "isAccessibleForFree": true,
+  "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
+  "author": { "@type": "Person", "name": "t3lmzZ", "url": "https://github.com/t3lmzZ" },
+  "isBasedOn": { "@type": "SoftwareApplication", "name": "Leorik", "url": "https://github.com/lithander/Leorik", "author": { "@type": "Person", "name": "Thomas Jahn" } },
+  "sameAs": ["https://github.com/t3lmzZ/chessical"]
+}
+</script>
 <style>
 :root{color-scheme:light dark;
   --bg:#ffffff;--alt:#f6efe4;--ink:#191919;--ink2:#5c5c5c;--line:#e3d9ca;--card:#ffffff;
@@ -167,7 +193,7 @@ footer a{color:var(--wood-ink)}
         </a>
         <a class="btn ghost" href="https://github.com/t3lmzZ/chessical">Source on GitHub</a>
       </div>
-      <p class="meta">Version 1.0 · 3.5 MB · any x86-64 CPU · free, MIT license</p>
+      <p class="meta">Version 1.0 by <a href="https://github.com/t3lmzZ" style="color:inherit">t3lmzZ</a> · 3.5 MB · any x86-64 CPU · free, MIT license</p>
     </div>
     <figure class="boardbox">
       <svg class="board" viewBox="0 0 480 480" role="img" aria-labelledby="bt"><title id="bt">Kiwipete test position, white to move; an arrow shows the best move Bxa6</title><defs><pattern id="chk" width="120" height="120" patternUnits="userSpaceOnUse"><rect x="60" width="60" height="60" fill="var(--sq-d)"/><rect y="60" width="60" height="60" fill="var(--sq-d)"/></pattern><marker id="ah" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="3.2" markerHeight="3.2" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--arrow)"/></marker></defs><rect width="480" height="480" fill="var(--sq-l)"/><rect width="480" height="480" fill="url(#chk)"/><rect x="240" y="360" width="60" height="60" fill="var(--arrow)" opacity=".28"/><rect x="0" y="120" width="60" height="60" fill="var(--arrow)" opacity=".28"/><text class="co" x="4" y="15" fill="var(--sq-d)">8</text><text class="co" x="4" y="75" fill="var(--sq-l)">7</text><text class="co" x="4" y="135" fill="var(--sq-d)">6</text><text class="co" x="4" y="195" fill="var(--sq-l)">5</text><text class="co" x="4" y="255" fill="var(--sq-d)">4</text><text class="co" x="4" y="315" fill="var(--sq-l)">3</text><text class="co" x="4" y="375" fill="var(--sq-d)">2</text><text class="co" x="4" y="435" fill="var(--sq-l)">1</text><text class="co" x="56" y="476" text-anchor="end" fill="var(--sq-l)">a</text><text class="co" x="116" y="476" text-anchor="end" fill="var(--sq-d)">b</text><text class="co" x="176" y="476" text-anchor="end" fill="var(--sq-l)">c</text><text class="co" x="236" y="476" text-anchor="end" fill="var(--sq-d)">d</text><text class="co" x="296" y="476" text-anchor="end" fill="var(--sq-l)">e</text><text class="co" x="356" y="476" text-anchor="end" fill="var(--sq-d)">f</text><text class="co" x="416" y="476" text-anchor="end" fill="var(--sq-l)">g</text><text class="co" x="476" y="476" text-anchor="end" fill="var(--sq-d)">h</text><text class="pc b" x="30" y="32">&#9820;</text><text class="pc b" x="270" y="32">&#9818;</text><text class="pc b" x="450" y="32">&#9820;</text><text class="pc b" x="30" y="92">&#9823;&#65038;</text><text class="pc b" x="150" y="92">&#9823;&#65038;</text><text class="pc b" x="210" y="92">&#9823;&#65038;</text><text class="pc b" x="270" y="92">&#9819;</text><text class="pc b" x="330" y="92">&#9823;&#65038;</text><text class="pc b" x="390" y="92">&#9821;</text><text class="pc b" x="30" y="152">&#9821;</text><text class="pc b" x="90" y="152">&#9822;</text><text class="pc b" x="270" y="152">&#9823;&#65038;</text><text class="pc b" x="330" y="152">&#9822;</text><text class="pc b" x="390" y="152">&#9823;&#65038;</text><text class="pc w" x="210" y="212">&#9823;&#65038;</text><text class="pc w" x="270" y="212">&#9822;</text><text class="pc b" x="90" y="272">&#9823;&#65038;</text><text class="pc w" x="270" y="272">&#9823;&#65038;</text><text class="pc w" x="150" y="332">&#9822;</text><text class="pc w" x="330" y="332">&#9819;</text><text class="pc b" x="450" y="332">&#9823;&#65038;</text><text class="pc w" x="30" y="392">&#9823;&#65038;</text><text class="pc w" x="90" y="392">&#9823;&#65038;</text><text class="pc w" x="150" y="392">&#9823;&#65038;</text><text class="pc w" x="210" y="392">&#9821;</text><text class="pc w" x="270" y="392">&#9821;</text><text class="pc w" x="330" y="392">&#9823;&#65038;</text><text class="pc w" x="390" y="392">&#9823;&#65038;</text><text class="pc w" x="450" y="392">&#9823;&#65038;</text><text class="pc w" x="30" y="452">&#9820;</text><text class="pc w" x="270" y="452">&#9818;</text><text class="pc w" x="450" y="452">&#9820;</text><line x1="270" y1="390" x2="39.9" y2="159.9" stroke="var(--arrow)" stroke-width="11" stroke-linecap="round" opacity=".9" marker-end="url(#ah)"/></svg>
@@ -336,7 +362,7 @@ verify: 44 positions, 352 iterations checked, <span class="ok">0 mismatches</spa
 
 <footer class="band">
   <div class="wrap">
-    <span>Chessical 1.0 · MIT License</span>
+    <span>Chessical 1.0 by t3lmzZ · MIT License</span>
     <span><a href="https://github.com/t3lmzZ/chessical">Source on GitHub</a> · <a href="https://github.com/t3lmzZ/chessical/releases">Releases</a> · <a href="https://github.com/lithander/Leorik">Leorik</a></span>
   </div>
 </footer>
