@@ -8,7 +8,7 @@
 <meta name="description" content="Chessical is a free UCI chess engine whose every completed depth reports exactly the score of a plain minimax search, found with alpha-beta, an exact hash table and up to 16 cooperating threads.">
 <meta property="og:type" content="website">
 <meta property="og:title" content="Chessical, an exact full-width chess engine">
-<meta property="og:description" content="Every completed depth is exactly the plain minimax value. 16 threads reach depth 10 in 3.2 seconds. Free, MIT license, Windows x86-64.">
+<meta property="og:description" content="Every completed depth is exactly the plain minimax value. Up to 40 times as fast as the Leorik 1.0 it is based on, and about 150 Elo stronger on a single thread. Free, MIT license, Windows x86-64.">
 <meta property="og:url" content="https://t3lmzz.github.io/chessical/">
 <meta property="og:site_name" content="Chessical">
 <meta name="twitter:card" content="summary">
@@ -25,10 +25,10 @@
   "applicationCategory": "GameApplication",
   "applicationSubCategory": "Chess engine",
   "operatingSystem": "Windows",
-  "softwareVersion": "1.0",
+  "softwareVersion": "1.1",
   "url": "https://t3lmzz.github.io/chessical/",
   "downloadUrl": "https://github.com/t3lmzZ/chessical/releases/latest/download/chessical.exe",
-  "fileSize": "3.5 MB",
+  "fileSize": "3.6 MB",
   "license": "https://opensource.org/licenses/MIT",
   "isAccessibleForFree": true,
   "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
@@ -42,13 +42,13 @@
   --bg:#ffffff;--alt:#f6efe4;--ink:#191919;--ink2:#5c5c5c;--line:#e3d9ca;--card:#ffffff;
   --accent:#257de0;--accent-ink:#ffffff;--s1:#257de0;--s2:#f47230;--track:#f0ebe3;
   --wood:#26190f;--wood2:#3b2717;--wood-ink:#f7ecdc;--wood-ink2:#cdb89c;
-  --sq-l:#f0d9b5;--sq-d:#b58863;--arrow:#3d8ff0;
+  --neutral:#b9b2a8;--sq-l:#f0d9b5;--sq-d:#b58863;--arrow:#3d8ff0;
   --sans:system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
   --mono:ui-monospace,"Cascadia Mono",Consolas,"SF Mono",Menlo,monospace;
   --chess:"Segoe UI Symbol","Noto Sans Symbols 2","Apple Symbols","DejaVu Sans","Arial Unicode MS",sans-serif}
 @media (prefers-color-scheme:dark){:root{
   --bg:#191919;--alt:#211a15;--ink:#efefef;--ink2:#a6a6a6;--line:#3a3029;--card:#191919;
-  --accent:#338ced;--s1:#338ced;--s2:#e76624;--track:#2a2420;--wood:#1b120c;--wood2:#2b1c11}}
+  --neutral:#6f675f;--accent:#338ced;--s1:#338ced;--s2:#e76624;--track:#2a2420;--wood:#1b120c;--wood2:#2b1c11}}
 *{box-sizing:border-box;min-width:0}
 html{scroll-padding-top:16px}
 body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.6 var(--sans);overflow-x:clip}
@@ -120,6 +120,7 @@ figcaption code{display:block;margin-top:6px;color:var(--wood-ink);font-size:14p
 .term + .note{margin-top:14px}
 
 /* speed */
+.row.wide .lab{color:var(--ink)}
 .figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:20px;margin:30px 0 40px}
 .fig b{display:block;font-size:clamp(40px,5vw,56px);font-weight:800;line-height:1;letter-spacing:-.02em;margin-bottom:8px}
 .fig span{font-size:16px;color:var(--ink2)}
@@ -142,6 +143,29 @@ figcaption code{display:block;margin-top:6px;color:var(--wood-ink);font-size:14p
 details{margin-top:24px;font-size:16px}
 summary{cursor:pointer;color:var(--accent);min-height:44px;display:flex;align-items:center}
 details table{margin-top:8px}
+
+/* strength */
+.pair{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,440px),1fr));gap:20px;margin-top:34px}
+.pair .chart h3{font-size:17px;margin-bottom:6px}
+.pair .chart .cap{margin-bottom:22px}
+.dots{display:grid;grid-template-columns:minmax(0,8.2em) minmax(0,1fr);gap:0 14px;align-items:center}
+.dots .lab{font-size:15px;color:var(--ink2);line-height:1.25}
+.dtrk{position:relative;display:block;height:58px;margin-right:16px}
+.dtrk::before{content:"";position:absolute;inset:0;background:repeating-linear-gradient(90deg,var(--line) 0 1px,transparent 1px calc(100%/var(--n)));border-right:1px solid var(--line)}
+.err{position:absolute;top:50%;height:2px;margin-top:-1px;border-radius:2px}
+.dot{position:absolute;top:50%;width:12px;height:12px;margin:-6px 0 0 -6px;border-radius:50%;box-shadow:0 0 0 2px var(--card)}
+.err.s1,.dot.s1{background:var(--s1)}.err.s2,.dot.s2{background:var(--s2)}
+.dval{position:absolute;top:2px;transform:translateX(-50%);font-size:16px;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}
+.dval small{font-weight:400;font-size:14px;color:var(--ink2)}
+.axis{position:relative;display:block;height:24px;margin-right:16px;font-size:13px;color:var(--ink2);font-variant-numeric:tabular-nums}
+.axis span{position:absolute;top:4px;transform:translateX(-50%)}
+.wdl{display:flex;gap:2px;height:30px;margin:4px 0 12px}
+.wdl span{display:block;min-width:4px;border-radius:2px}
+.wdl .w{background:var(--s1);border-radius:4px 2px 2px 4px}.wdl .l{background:var(--s2);border-radius:2px 4px 4px 2px}.wdl .d{background:var(--neutral)}
+.wdlkey{display:flex;flex-wrap:wrap;gap:6px 22px;font-size:15px;color:var(--ink2);margin:0}
+.wdlkey b{color:var(--ink);font-variant-numeric:tabular-nums}
+.sw.n{background:var(--neutral)}
+@media (max-width:600px){.dots{grid-template-columns:minmax(0,1fr)}.dots .lab{margin-top:10px}.dots .gap{display:none}.dtrk,.axis{margin-inline:14px}}
 
 /* how */
 .how{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:28px 44px;margin-top:30px}
@@ -177,6 +201,7 @@ footer a{color:var(--wood-ink)}
     </a>
     <div class="links">
       <a href="#exact">Exact</a>
+      <a href="#strength">Elo</a>
       <a href="#speed">Speed</a>
       <a href="#use">Use it</a>
       <a href="#build">Build</a>
@@ -194,11 +219,11 @@ footer a{color:var(--wood-ink)}
         </a>
         <a class="btn ghost" href="https://github.com/t3lmzZ/chessical">Source on GitHub</a>
       </div>
-      <p class="meta">Version 1.0 by <a href="https://github.com/t3lmzZ" style="color:inherit">t3lmzZ</a> · 3.5 MB · any x86-64 CPU · free, MIT license</p>
+      <p class="meta">Version 1.1 by <a href="https://github.com/t3lmzZ" style="color:inherit">t3lmzZ</a> · 3.6 MB · any x86-64 CPU · free, MIT license</p>
     </div>
     <figure class="boardbox">
       <svg class="board" viewBox="0 0 480 480" role="img" aria-labelledby="bt"><title id="bt">Kiwipete test position, white to move; an arrow shows the best move Bxa6</title><defs><pattern id="chk" width="120" height="120" patternUnits="userSpaceOnUse"><rect x="60" width="60" height="60" fill="var(--sq-d)"/><rect y="60" width="60" height="60" fill="var(--sq-d)"/></pattern><marker id="ah" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="3.2" markerHeight="3.2" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--arrow)"/></marker></defs><rect width="480" height="480" fill="var(--sq-l)"/><rect width="480" height="480" fill="url(#chk)"/><rect x="240" y="360" width="60" height="60" fill="var(--arrow)" opacity=".28"/><rect x="0" y="120" width="60" height="60" fill="var(--arrow)" opacity=".28"/><text class="co" x="4" y="15" fill="var(--sq-d)">8</text><text class="co" x="4" y="75" fill="var(--sq-l)">7</text><text class="co" x="4" y="135" fill="var(--sq-d)">6</text><text class="co" x="4" y="195" fill="var(--sq-l)">5</text><text class="co" x="4" y="255" fill="var(--sq-d)">4</text><text class="co" x="4" y="315" fill="var(--sq-l)">3</text><text class="co" x="4" y="375" fill="var(--sq-d)">2</text><text class="co" x="4" y="435" fill="var(--sq-l)">1</text><text class="co" x="56" y="476" text-anchor="end" fill="var(--sq-l)">a</text><text class="co" x="116" y="476" text-anchor="end" fill="var(--sq-d)">b</text><text class="co" x="176" y="476" text-anchor="end" fill="var(--sq-l)">c</text><text class="co" x="236" y="476" text-anchor="end" fill="var(--sq-d)">d</text><text class="co" x="296" y="476" text-anchor="end" fill="var(--sq-l)">e</text><text class="co" x="356" y="476" text-anchor="end" fill="var(--sq-d)">f</text><text class="co" x="416" y="476" text-anchor="end" fill="var(--sq-l)">g</text><text class="co" x="476" y="476" text-anchor="end" fill="var(--sq-d)">h</text><text class="pc b" x="30" y="32">&#9820;</text><text class="pc b" x="270" y="32">&#9818;</text><text class="pc b" x="450" y="32">&#9820;</text><text class="pc b" x="30" y="92">&#9823;&#65038;</text><text class="pc b" x="150" y="92">&#9823;&#65038;</text><text class="pc b" x="210" y="92">&#9823;&#65038;</text><text class="pc b" x="270" y="92">&#9819;</text><text class="pc b" x="330" y="92">&#9823;&#65038;</text><text class="pc b" x="390" y="92">&#9821;</text><text class="pc b" x="30" y="152">&#9821;</text><text class="pc b" x="90" y="152">&#9822;</text><text class="pc b" x="270" y="152">&#9823;&#65038;</text><text class="pc b" x="330" y="152">&#9822;</text><text class="pc b" x="390" y="152">&#9823;&#65038;</text><text class="pc w" x="210" y="212">&#9823;&#65038;</text><text class="pc w" x="270" y="212">&#9822;</text><text class="pc b" x="90" y="272">&#9823;&#65038;</text><text class="pc w" x="270" y="272">&#9823;&#65038;</text><text class="pc w" x="150" y="332">&#9822;</text><text class="pc w" x="330" y="332">&#9819;</text><text class="pc b" x="450" y="332">&#9823;&#65038;</text><text class="pc w" x="30" y="392">&#9823;&#65038;</text><text class="pc w" x="90" y="392">&#9823;&#65038;</text><text class="pc w" x="150" y="392">&#9823;&#65038;</text><text class="pc w" x="210" y="392">&#9821;</text><text class="pc w" x="270" y="392">&#9821;</text><text class="pc w" x="330" y="392">&#9823;&#65038;</text><text class="pc w" x="390" y="392">&#9823;&#65038;</text><text class="pc w" x="450" y="392">&#9823;&#65038;</text><text class="pc w" x="30" y="452">&#9820;</text><text class="pc w" x="270" y="452">&#9818;</text><text class="pc w" x="450" y="452">&#9820;</text><line x1="270" y1="390" x2="39.9" y2="159.9" stroke="var(--arrow)" stroke-width="11" stroke-linecap="round" opacity=".9" marker-end="url(#ah)"/></svg>
-      <figcaption><strong>Kiwipete, white to move.</strong> Depth 10 on 16 threads in 0.59 s: score −0.47, best move Bxa6.<code>1. Bxa6 exd5 2. Nb5 hxg2 3. Nxc7+ Kd8 4. Qxg2 Kxc7 5. Bf4 d6</code></figcaption>
+      <figcaption><strong>Kiwipete, white to move.</strong> Depth 10 on 16 threads in 0.38 s: score −0.47, best move Bxa6.<code>1. Bxa6 exd5 2. Nb5 hxg2 3. Nxc7+ Kd8 4. Qxg2 Kxc7 5. Bf4 d6</code></figcaption>
     </figure>
   </div>
 </header>
@@ -218,76 +243,98 @@ footer a{color:var(--wood-ink)}
         <li>checkmate scores <code>ply − 9999</code>, stalemate scores 0;</li>
         <li>a position from the game history that comes up again inside the search is a draw.</li>
       </ul>
-      <p>The hash table only ends a search with an entry that was searched to exactly the same remaining depth, under the same game history. Only the best move can differ from another exact search, and only among moves with the same score.</p>
+      <p>The hash table only ends a search with an entry that was searched to exactly the same remaining depth, under the same game history. Only the best move can differ from another exact search, and only among moves with the same score. (Positions are told apart by a 64-bit key; two different ones share a key less than once in 100 billion lookups.)</p>
     </div>
     <div>
       <div class="term" role="region" aria-label="Output of the verify command">
         <pre><span class="pr">&gt;</span> setoption name Threads value 16
 <span class="pr">&gt;</span> verify 8 3 1
-verify: 44 positions, 352 iterations checked, <span class="ok">0 mismatches</span>  (engine 1.06 s / 185763345 nodes, reference 35.73 s / 2869482881 nodes, 16 threads)</pre>
+verify: 44 positions, 352 iterations checked, <span class="ok">0 mismatches</span>  (engine 1.44 s / 136292008 nodes, reference 57.52 s / 2844360455 nodes, 16 threads)</pre>
       </div>
       <p class="note"><strong>Checked, not assumed.</strong> The built-in <code>verify</code> command compares every completed iteration with an independent, deliberately simple reference: plain alpha-beta without a hash table, and true minimax with no cutoffs at all for the low depths. This release passes with 1, 12 and 16 threads: at depths 7 and 8 on all 44 positions, and at depth 9 on 14 of them.</p>
-      <p class="note">Because it never prunes, Chessical reaches lower depths in the same time than engines that do. It is built for exact values at a given depth: checking other engines, teaching, experiments. It is not built to compete in playing strength.</p>
+      <p class="note">Because it never prunes, Chessical reaches lower depths in the same time than engines that do. It is built for exact values at a given depth: checking other engines, teaching, experiments.</p>
     </div>
   </div>
 </section>
 
-<section class="band alt" id="speed">
+<section class="band alt" id="strength">
   <div class="wrap">
-    <h2>16 threads reach depth 10 in 3.2 seconds</h2>
-    <p class="lead">The plain C++ port of Leorik that Chessical started from needed 51.3 seconds for the same search.</p>
-    <div class="figs">
-      <div class="fig key"><b>7.7×</b><span>faster with 16 threads than with one, at depth 11</span></div>
-      <div class="fig"><b>1.2×</b><span>the nodes of one thread, searched by 16 threads together</span></div>
-      <div class="fig"><b>250 M</b><span>nodes per second with 16 threads, as many as 16 separate engines</span></div>
+    <h2>About 150 Elo stronger than the original</h2>
+    <p class="lead">Chessical 1.1 and Leorik 1.0, the original C# engine it is based on, judge positions the same way and both search every move to full depth. Chessical just gets deeper in the same time.</p>
+    <div class="pair">
+      <div class="chart">
+        <h3>Rating</h3>
+        <p class="cap">CCRL Blitz scale, 1 thread. Lines show the 95% range.</p>
+        <div class="dots" role="img" aria-label="CCRL Blitz rating with 95% range: Leorik 1.0 2101 plus or minus 20, Chessical 1.1 2250 (2205 to 2295)">
+          <span class="lab">Leorik 1.0 (C#)</span>
+          <span class="dtrk" style="--n:6"><span class="err s2" style="left:10.33%;width:13.33%"></span><span class="dot s2" style="left:17.00%"></span><span class="dval" style="left:17.00%">2101</span></span>
+          <span class="lab">Chessical 1.1</span>
+          <span class="dtrk" style="--n:6"><span class="err s1" style="left:51.67%;width:30.00%"></span><span class="dot s1" style="left:66.67%"></span><span class="dval" style="left:66.67%">2250</span></span>
+          <span class="gap"></span>
+          <span class="axis"><span style="left:0.00%">2050</span><span style="left:16.67%">2100</span><span style="left:33.33%">2150</span><span style="left:50.00%">2200</span><span style="left:66.67%">2250</span><span style="left:83.33%">2300</span><span style="left:100.00%">2350</span></span>
+        </div>
+      </div>
+      <div class="chart">
+        <h3>Head to head</h3>
+        <p class="cap">37 games, 1 thread each, same time for both: Chessical scores 69%.</p>
+        <div class="wdl" role="img" aria-label="Chessical 1.1 against Leorik 1.0: 20 wins, 11 draws, 6 losses">
+          <span class="w" style="flex:20"></span><span class="d" style="flex:11"></span><span class="l" style="flex:6"></span>
+        </div>
+        <p class="wdlkey"><span><i class="sw s1"></i> <b>20</b> won by Chessical</span><span><i class="sw n"></i> <b>11</b> drawn</span><span><i class="sw s2"></i> <b>6</b> won by Leorik</span></p>
+      </div>
     </div>
-    <div class="chart" role="group" aria-label="Search time with the built-in bench command; shorter is faster">
-      <p class="cap">Time for the built-in <code>bench</code> test; shorter is faster.</p>
-      <div class="legend"><span><i class="sw s1"></i>Chessical 1.0</span><span><i class="sw s2"></i>Plain C++ port of Leorik 1.0</span></div>
-      <div class="grp">
-        <h3>1 thread, depth 9 <span>· 1.9× faster</span></h3>
-        <div class="row"><span class="lab">Plain port</span><span class="trk"><span class="bar s2" style="width:100%" tabindex="0" data-tip="Plain C++ port · 1 thread, depth 9 · 6.5 s"></span></span><span class="val">6.5 s</span></div>
-        <div class="row"><span class="lab">Chessical</span><span class="trk"><span class="bar s1" style="width:52.3%" tabindex="0" data-tip="Chessical · 1 thread, depth 9 · 3.4 s"></span></span><span class="val">3.4 s</span></div>
-      </div>
-      <div class="grp">
-        <h3>16 threads, depth 10 <span>· 16× faster</span></h3>
-        <div class="row"><span class="lab">Plain port</span><span class="trk"><span class="bar s2" style="width:100%" tabindex="0" data-tip="Plain C++ port · 16 threads, depth 10 · 51.3 s"></span></span><span class="val">51.3 s</span></div>
-        <div class="row"><span class="lab">Chessical</span><span class="trk"><span class="bar s1" style="width:6.24%" tabindex="0" data-tip="Chessical · 16 threads, depth 10 · 3.2 s"></span></span><span class="val">3.2 s</span></div>
-      </div>
+    <p class="note" style="margin-top:22px">Leorik 1.0's rating is the one the <a href="https://computerchess.org.uk/ccrl/404/">CCRL Blitz list</a> publishes. Chessical's comes from 183 games against five engines with CCRL ratings, Leorik 1.0 among them, under CCRL's conditions: 1 thread, 128 MB hash, no pondering, and the time for 2 minutes + 1 second per move on CCRL's reference computer (about 145 s + 1.2 s on this one). The range includes the uncertainty of the opponents' ratings.</p>
+  </div>
+</section>
+
+<section class="band" id="speed">
+  <div class="wrap">
+    <h2>Up to 40 times as fast as the original</h2>
+    <p class="lead">Time to search the same five positions to the same depth. Leorik 1.0 searches with one thread, Chessical with as many as the computer has.</p>
+    <div class="figs">
+      <div class="fig key"><b>40×</b><span>as fast as Leorik 1.0, using 16 threads</span></div>
+      <div class="fig"><b>5.0×</b><span>as fast, using a single thread</span></div>
+    </div>
+    <div class="chart" role="group" aria-label="Time to reach the same depth; shorter is faster">
+      <p class="cap">Seconds to finish depth 10 on five test positions; shorter is faster.</p>
+      <div class="legend"><span><i class="sw s1"></i>Chessical 1.1</span><span><i class="sw s2"></i>Leorik 1.0 (C#)</span></div>
+      <div class="row wide"><span class="lab">Leorik 1.0</span><span class="trk"><span class="bar s2" style="width:100%" tabindex="0" data-tip="Leorik 1.0 (C#) · 1 thread · 78.1 s"></span></span><span class="val">78.1 s</span></div>
+      <div class="row wide"><span class="lab">Chessical, 1 thread</span><span class="trk"><span class="bar s1" style="width:20.10%" tabindex="0" data-tip="Chessical 1.1 · 1 thread · 15.7 s"></span></span><span class="val">15.7 s</span></div>
+      <div class="row wide"><span class="lab">Chessical, 16 threads</span><span class="trk"><span class="bar s1" style="width:2.47%" tabindex="0" data-tip="Chessical 1.1 · 16 threads · 1.9 s"></span></span><span class="val">1.9 s</span></div>
       <details>
         <summary>Show the numbers as a table</summary>
         <div class="scroll">
           <table>
-            <thead><tr><th>Test</th><th>Plain C++ port</th><th>Chessical 1.0</th><th>Faster</th></tr></thead>
+            <thead><tr><th>Engine</th><th>Threads</th><th>Time to depth 10</th><th>Speed against Leorik 1.0</th></tr></thead>
             <tbody>
-              <tr><td>1 thread, depth 9</td><td>6.5 s</td><td>3.4 s</td><td>1.9×</td></tr>
-              <tr><td>16 threads, depth 10</td><td>51.3 s</td><td>3.2 s</td><td>16×</td></tr>
-              <tr><td>Chessical, depth 11: 1 thread → 16 threads</td><td>68.7 s</td><td>8.9 s</td><td>7.7×</td></tr>
+              <tr><td>Leorik 1.0 (C#)</td><td>1</td><td>78.1 s</td><td>1×</td></tr>
+              <tr><td>Chessical 1.1</td><td>1</td><td>15.7 s</td><td>5.0×</td></tr>
+              <tr><td>Chessical 1.1</td><td>16</td><td>1.9 s</td><td>40×</td></tr>
             </tbody>
           </table>
         </div>
       </details>
     </div>
-    <p class="note" style="margin-top:18px">Measured on an Intel Core i5-13450HX (6 performance + 4 efficiency cores, 16 threads) under Windows 11, built with <code>build.ps1</code>.</p>
+    <p class="note" style="margin-top:18px">Measured on an Intel Core i5-13450HX (6 performance + 4 efficiency cores, 16 threads) under Windows 11. Hash 256 MB with one thread, 1 GB with 16.</p>
   </div>
 </section>
 
-<section class="band" id="how">
+<section class="band alt" id="how">
   <div class="wrap">
     <h2>Faster without searching less</h2>
     <p class="lead">Every one of these only changes how the same minimax value is found, never the value.</p>
     <div class="how">
       <div><h3>An exact hash table</h3><p>Lock-free, with 64-byte buckets of four entries. A stored bound only decides a node searched to the same remaining depth.</p></div>
       <div><h3>Threads that cooperate</h3><p>In the spirit of ABDADA, threads defer subtrees another thread is searching, leave a subtree once another thread has finished one of its ancestors, and share the best score at principal-variation nodes.</p></div>
-      <div><h3>Instant start</h3><p>The threads live as long as the engine, so a search with 16 threads starts in about 0.1 ms. That matters in fast games.</p></div>
-      <div><h3>Exact shortcuts</h3><p>Enhanced transposition cutoffs, and leaf nodes scored from the incremental evaluation without playing the move whenever the result is certain.</p></div>
+      <div><h3>Only moves that can matter</h3><p>At the end of a line, the side to move is often too far behind for most captures to change the result. An exact bound rules those out before they are generated, and in check only moves that can end the check are tried.</p></div>
+      <div><h3>Ready at once</h3><p>The threads live as long as the engine: a search with 16 threads starts in about 0.1 ms, a new game costs nothing, and the hash table is only allocated when it is needed.</p></div>
       <div><h3>Hidden memory latency</h3><p>Hash buckets are prefetched before they are needed: siblings two moves ahead, and the first grandchild of the next sibling.</p></div>
       <div><h3>One file for every CPU</h3><p>Four instruction-set levels in one executable, chosen at start-up, and a profile-guided optimized build.</p></div>
     </div>
   </div>
 </section>
 
-<section class="band alt" id="use">
+<section class="band" id="use">
   <div class="wrap cols">
     <div>
       <h2>Use it in any UCI chess GUI</h2>
@@ -301,8 +348,9 @@ verify: 44 positions, 352 iterations checked, <span class="ok">0 mismatches</spa
         <table>
           <thead><tr><th>Option</th><th>Default</th><th>What it does</th></tr></thead>
           <tbody>
-            <tr><td><code>Hash</code></td><td>1024</td><td>hash table size in MB</td></tr>
+            <tr><td><code>Hash</code></td><td>1/16 of the memory, at most 1024</td><td>hash table size in MB</td></tr>
             <tr><td><code>Threads</code></td><td>logical processors − 2</td><td>number of search threads</td></tr>
+            <tr><td><code>Move Overhead</code></td><td>10</td><td>milliseconds kept back on the clock for every move</td></tr>
             <tr><td><code>Clear Hash</code></td><td></td><td>empties the hash table</td></tr>
           </tbody>
         </table>
@@ -320,13 +368,13 @@ verify: 44 positions, 352 iterations checked, <span class="ok">0 mismatches</spa
   </div>
 </section>
 
-<section class="band" id="build">
+<section class="band alt" id="build">
   <div class="wrap cols">
     <div>
       <h2>Build it yourself</h2>
       <p>You need GCC 12 or newer. On Windows, install <a href="https://www.msys2.org/">MSYS2</a>, open the "MSYS2 UCRT64" shell once and install the compiler:</p>
       <div class="code"><div class="bar2"><span>MSYS2 UCRT64 shell</span><button class="copy" type="button">Copy</button></div><pre>pacman -S mingw-w64-ucrt-x86_64-gcc</pre></div>
-      <p>Then build in PowerShell, in the folder with <code>chessical.cpp</code>. The profile-guided build takes about two minutes and gives a 5–10% faster engine; <code>-Verify</code> also runs <code>verify 7 3 0</code> afterwards.</p>
+      <p>Then build in PowerShell, in the folder with <code>chessical.cpp</code>. The profile-guided build takes about a minute and gives a 5–10% faster engine; <code>-Verify</code> also runs <code>verify 7 3 0</code> afterwards.</p>
       <div class="code"><div class="bar2"><span>PowerShell</span><button class="copy" type="button">Copy</button></div><pre>.\build.ps1 -Verify</pre></div>
       <p>Or a plain build without the script:</p>
       <div class="code"><div class="bar2"><span>Any shell</span><button class="copy" type="button">Copy</button></div><pre>g++ -std=c++20 -O3 -DNDEBUG -static -pthread chessical.cpp -o chessical.exe</pre></div>
@@ -334,7 +382,7 @@ verify: 44 positions, 352 iterations checked, <span class="ok">0 mismatches</spa
     </div>
     <div>
       <h3 class="sub" style="margin-top:0">Instruction-set levels</h3>
-      <p class="note">The engine picks the fastest level the CPU can run and shows it in its name, for example <code>Chessical 1.0 [x86-64-v3+pext]</code>. To test another, start it with <code>--arch=x86-64-v2</code>.</p>
+      <p class="note">The engine picks the fastest level the CPU can run and shows it in its name, for example <code>Chessical 1.1 [x86-64-v3+pext]</code>. To test another, start it with <code>--arch=x86-64-v2</code>.</p>
       <div class="scroll">
         <table>
           <thead><tr><th>Level</th><th>CPUs</th></tr></thead>
@@ -352,10 +400,10 @@ verify: 44 positions, 352 iterations checked, <span class="ok">0 mismatches</spa
   </div>
 </section>
 
-<section class="band alt" id="credits">
+<section class="band" id="credits">
   <div class="wrap credit">
     <h2>Built on Leorik</h2>
-    <p>Chessical started as a C++ port of <a href="https://github.com/lithander/Leorik">Leorik</a> 1.0, a C# engine by Thomas Jahn. The evaluation, move generator and quiescence search are his work. The speed work, the parallel search and the verification were added in Chessical, and the plain port it started from is kept in the repository for comparison.</p>
+    <p>Chessical started as a C++ port of <a href="https://github.com/lithander/Leorik">Leorik</a> 1.0, a C# engine by Thomas Jahn. The evaluation, move generator and quiescence search are his work. The speed work, the parallel search and the verification were added in Chessical.</p>
     <p>Chessical is free software under the <a href="https://github.com/t3lmzZ/chessical/blob/main/LICENSE">MIT License</a>.</p>
   </div>
 </section>
@@ -363,7 +411,7 @@ verify: 44 positions, 352 iterations checked, <span class="ok">0 mismatches</spa
 
 <footer class="band">
   <div class="wrap">
-    <span>Chessical 1.0 by t3lmzZ · MIT License</span>
+    <span>Chessical 1.1 by t3lmzZ · MIT License</span>
     <span><a href="https://github.com/t3lmzZ/chessical">Source on GitHub</a> · <a href="https://github.com/t3lmzZ/chessical/releases">Releases</a> · <a href="https://github.com/lithander/Leorik">Leorik</a></span>
   </div>
 </footer>
