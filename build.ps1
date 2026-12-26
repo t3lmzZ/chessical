@@ -4,7 +4,8 @@
   One exe holds the engine compiled for 4 CPU levels (x86-64, x86-64-v2, x86-64-v3, x86-64-v3 + PEXT); the
   fastest one the CPU can run is picked at start-up. By default the build is profile-guided (PGO): an
   instrumented engine first searches the bench positions, then the final engine is compiled with that
-  profile. Same search results, 5-10% faster.
+  profile. Same search results, 5-10% faster. If chessical.ico lies next to this script, it becomes the icon
+  of chessical.exe.
 
     .\build.ps1              profile-guided build (about 2 minutes)
     .\build.ps1 -NoPgo       single compile (about 15 seconds)
@@ -36,7 +37,7 @@ Copy-Item $source $work
 $flags = @("-std=c++20", "-O3", "-DNDEBUG", "-static", "-pthread")
 
 function Invoke-Compiler([string[]]$extra) {
-    & g++ @flags @extra chessical.cpp -o chessical.exe
+    & g++ @flags @extra chessical.cpp @icon -o chessical.exe
     if ($LASTEXITCODE -ne 0) { throw "g++ failed (exit code $LASTEXITCODE)" }
 }
 
@@ -44,6 +45,15 @@ $ok = $false
 Push-Location $work
 try {
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    $icon = @()   # optional: without chessical.ico the engine is the same, only without a picture
+    $iconFile = Join-Path $root "chessical.ico"
+    if ((Test-Path $iconFile) -and (Get-Command windres -ErrorAction SilentlyContinue)) {
+        Copy-Item $iconFile .
+        Set-Content icon.rc '1 ICON "chessical.ico"' -Encoding Ascii
+        & windres icon.rc -O coff -o icon.o
+        if ($LASTEXITCODE -ne 0) { throw "windres failed (exit code $LASTEXITCODE)" }
+        $icon = @("-Wl,icon.o")   # as a linker option: a second input file would rename the profile data
+    }
     if ($NoPgo) {
         Write-Host "compiling (no PGO) ..."
         Invoke-Compiler @()
@@ -55,7 +65,7 @@ try {
         "setoption name Threads value 1`nbench 9`nbench 7 all`nsetoption name Threads value 4`nbench 8`nquit`n" | .\chessical.exe | Out-Null
         if (-not (Test-Path "chessical.gcda")) { throw "the training run wrote no profile data (chessical.gcda)" }
         Write-Host "3/3 compiling the optimized engine ..."
-        Invoke-Compiler @("-fprofile-use", "-fprofile-partial-training", "-Wno-missing-profile")
+        Invoke-Compiler @("-fprofile-use", "-fprofile-partial-training", "-Werror=missing-profile")
     }
     Copy-Item chessical.exe $target -Force
     $ok = $true

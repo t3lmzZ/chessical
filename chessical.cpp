@@ -1,5 +1,5 @@
 // =====================================================================================================
-//  Chessical 1.1  -  exact full-width chess engine: single-file C++20, multithreaded, big lock-free hash table
+//  Chessical 1.1.1  -  exact full-width chess engine: single-file C++20, multithreaded, big lock-free hash table
 //
 //  Based on Leorik 1.0 by Thomas Jahn (lithander), C#: the same evaluation (tapered PSTs), move generator and
 //  quiescence search. The search is FULL WIDTH: no null move, no reductions, no futility/delta/SEE pruning,
@@ -98,7 +98,7 @@
 //  If the .exe starts but crashes as soon as it creates a thread (old static-winpthread quirk), link like this:
 //    g++ -std=c++20 -O3 -DNDEBUG -static chessical.cpp -o chessical.exe -Wl,-Bstatic,--whole-archive -lwinpthread -Wl,--no-whole-archive
 //
-//  CPU DISPATCH  (printed at start-up and in the UCI "id name", e.g. "Chessical 1.1 [x86-64-v3+pext]")
+//  CPU DISPATCH  (printed at start-up and in the UCI "id name", e.g. "Chessical 1.1.1 [x86-64-v3+pext]")
 //    x86-64-v3+pext  AVX2/BMI2 + PEXT slider tables   Intel Haswell and newer (e.g. Core i5-13450HX), AMD Zen 3 and newer
 //    x86-64-v3       AVX2/BMI2, no PEXT               AMD Zen 1 / Zen+ / Zen 2: PEXT is microcoded and very slow there
 //    x86-64-v2       SSE4.2 / POPCNT                  Nehalem .. Ivy Bridge, AMD Bulldozer family, Atom/Silvermont
@@ -315,7 +315,7 @@ namespace Tune
     CHESSICAL_TUNABLE TimeHard = 300;       // hard limit in % of the target
 }
 
-static const char* NAME_VERSION = "Chessical 1.1";
+static const char* NAME_VERSION = "Chessical 1.1.1";
 static const char* AUTHOR = "Chessical authors, based on Leorik by Thomas Jahn";
 
 // ------------------------------------------------------------------------------------------------

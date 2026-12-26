@@ -18,7 +18,7 @@ Both engines judge positions with the same evaluation and search every move to f
 | Time to depth 10, five test positions | 78.1 s | 15.7 s with 1 thread, 1.9 s with 16 |
 | Threads | 1 | up to 256 |
 
-The rating of Leorik 1.0 is the one [CCRL](https://computerchess.org.uk/ccrl/404/) publishes. Chessical's was measured in 500 games (50 openings), 100 against each of five engines with CCRL ratings, Leorik 1.0 among them, under CCRL's conditions (1 thread, 128 MB hash, no pondering, time control equal to 2 minutes + 1 second per move on CCRL's reference computer). In the 100 games against Leorik 1.0 it scored 64.5%: 53 wins, 23 draws and 24 losses, a lead of about 100 Elo. The range covers chance, the uncertainty of the opponents' ratings and the differences between opponents: taken one by one, they point to ratings from 2205 to 2345.
+The rating of Leorik 1.0 is the one [CCRL](https://computerchess.org.uk/ccrl/404/) publishes. Chessical's was measured in 500 games (50 openings), 100 against each of five engines with CCRL ratings, Leorik 1.0 among them, under CCRL's conditions (1 thread, 128 MB hash, no pondering, time control equal to 2 minutes + 1 second per move on CCRL's reference computer). In the 100 games against Leorik 1.0 it scored 64.5%: 53 wins, 23 draws and 24 losses, a lead of about 100 Elo. The range covers chance, the uncertainty of the opponents' ratings and the differences between opponents: taken one by one, they point to ratings from 2205 to 2345. The games were played with version 1.1; version 1.1.1 only adds the program icon.
 
 ## What "exact" means
 
@@ -97,7 +97,7 @@ Don't add `-march=native`. The baseline build must run on every x86-64 CPU, and 
 
 ### CPU dispatch
 
-The engine prints the level it picked at start-up and in its UCI name, for example `Chessical 1.1 [x86-64-v3+pext]`. All levels search exactly the same tree.
+The engine prints the level it picked at start-up and in its UCI name, for example `Chessical 1.1.1 [x86-64-v3+pext]`. All levels search exactly the same tree.
 
 | Level | Instructions | CPUs |
 |---|---|---|
