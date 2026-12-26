@@ -1,5 +1,7 @@
 # Chessical
 
+![Chessical, exact minimax chess engine: a white knight on a chessboard, its eight moves drawn as arcs of light, the best one in gold](docs/chessical-chess-engine.jpg)
+
 **Chessical is a free UCI chess engine for Windows with exact minimax scores.** Every completed iteration of depth *D* reports exactly the score that a plain minimax search of depth *D* computes. All of the engine's speed comes from finding that same value faster, never from searching less.
 
 The engine is a single C++20 file. It is based on [Leorik 1.0](https://github.com/lithander/Leorik) by Thomas Jahn: it uses the same evaluation (tapered piece-square tables), move generator and quiescence search.
