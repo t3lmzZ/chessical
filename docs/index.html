@@ -4,28 +4,40 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="google-site-verification" content="-qcwUztOovVposv4-2iMFrK-ykbSyUhbckiU0QXttu4">
-<title>Chessical chess engine</title>
-<meta name="description" content="Chessical is a free UCI chess engine whose every completed depth reports exactly the score of a plain minimax search, found with alpha-beta, an exact hash table and up to 16 cooperating threads.">
+<title>Chessical – free UCI chess engine with exact minimax scores</title>
+<meta name="description" content="Chessical is a free, open-source UCI chess engine for Windows. Every completed depth gives exactly the plain minimax score. About 2250 Elo, multithreaded.">
+<meta name="robots" content="max-image-preview:large">
 <meta property="og:type" content="website">
-<meta property="og:title" content="Chessical, an exact full-width chess engine">
+<meta property="og:title" content="Chessical – free UCI chess engine with exact minimax scores">
 <meta property="og:description" content="Every completed depth is exactly the plain minimax value. Up to 40 times as fast as the Leorik 1.0 it is based on, and about 150 Elo stronger on a single thread. Free, MIT license, Windows x86-64.">
 <meta property="og:url" content="https://t3lmzz.github.io/chessical/">
 <meta property="og:site_name" content="Chessical">
-<meta name="twitter:card" content="summary">
+<meta property="og:image" content="https://t3lmzz.github.io/chessical/chessical-chess-engine.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Chessical, a free UCI chess engine, next to a chessboard with an arrow for the best move">
+<meta name="twitter:card" content="summary_large_image">
 <meta name="author" content="t3lmzZ">
 <link rel="canonical" href="https://t3lmzz.github.io/chessical/">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="icon" href="favicon-96.png" type="image/png" sizes="96x96">
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
   "@type": "SoftwareApplication",
+  "@id": "https://t3lmzz.github.io/chessical/#software",
   "name": "Chessical",
   "alternateName": "Chessical chess engine",
-  "description": "A free UCI chess engine whose every completed depth reports exactly the score of a plain minimax search, found with alpha-beta, an exact hash table and up to 16 cooperating threads.",
+  "description": "A free, open-source UCI chess engine for Windows, written in C++. Every completed depth reports exactly the score of a plain minimax search, found with alpha-beta, an exact hash table and cooperating threads.",
+  "disambiguatingDescription": "The UCI chess engine in C++ by t3lmzZ, based on Leorik 1.0. Not related to the JavaScript chess app, the itch.io game or the music service of the same name.",
+  "image": "https://t3lmzz.github.io/chessical/chessical-chess-engine.png",
   "applicationCategory": "GameApplication",
   "applicationSubCategory": "Chess engine",
   "operatingSystem": "Windows",
   "softwareVersion": "1.1",
+  "datePublished": "2026-12-20",
+  "dateModified": "2026-12-26",
+  "releaseNotes": "https://github.com/t3lmzZ/chessical/releases/latest",
   "url": "https://t3lmzz.github.io/chessical/",
   "downloadUrl": "https://github.com/t3lmzZ/chessical/releases/latest/download/chessical.exe",
   "fileSize": "3.6 MB",
@@ -54,7 +66,7 @@ html{scroll-padding-top:16px}
 body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.6 var(--sans);overflow-x:clip}
 a{color:var(--accent)}
 a:focus-visible,button:focus-visible,summary:focus-visible,.bar:focus-visible{outline:3px solid var(--arrow);outline-offset:3px;border-radius:4px}
-h1,h2,h3{line-height:1.08;margin:0}
+h1,h2,h3{line-height:1.08;margin:0;text-wrap:balance}
 h2{font-size:clamp(30px,4.2vw,44px);font-weight:800;letter-spacing:-.01em;margin-bottom:18px}
 h3{font-size:19px;font-weight:700}
 p{margin:0 0 14px}
@@ -85,6 +97,7 @@ nav .links a{color:var(--wood-ink2);text-decoration:none;font-size:16px;padding:
 nav .links a:hover{color:var(--wood-ink)}
 .hero .cols{align-items:center;padding-top:clamp(16px,4vw,48px)}
 .hero h1{font-size:clamp(46px,7vw,84px);font-weight:800;letter-spacing:-.02em;margin-bottom:18px}
+.hero h1 span{display:block;margin-top:10px;font-size:clamp(22px,2.6vw,30px);font-weight:600;letter-spacing:0;color:var(--wood-ink2)}
 .hero .lead{color:var(--wood-ink2);margin-bottom:28px}
 .hero .lead strong{color:var(--wood-ink);font-weight:600}
 .btns{display:flex;flex-wrap:wrap;gap:12px;margin-bottom:16px}
@@ -172,6 +185,12 @@ details table{margin-top:8px}
 .how h3{margin-bottom:8px}
 .how p{color:var(--ink2);margin:0}
 
+/* questions */
+.qa{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:30px clamp(28px,4vw,64px);margin-top:30px}
+.qa h3{margin-bottom:8px;line-height:1.3}
+.qa p{color:var(--ink2);margin:0}
+.more{margin:28px 0 0}
+
 /* use + build */
 .steps{margin:0 0 30px;padding-left:24px;max-width:70ch}
 .steps li{margin-bottom:10px;padding-left:4px}
@@ -205,13 +224,14 @@ footer a{color:var(--wood-ink)}
       <a href="#speed">Speed</a>
       <a href="#use">Use it</a>
       <a href="#build">Build</a>
+      <a href="#questions">Questions</a>
       <a href="https://github.com/t3lmzZ/chessical">GitHub</a>
     </div>
   </nav>
   <div class="wrap cols">
     <div>
-      <h1>Chessical</h1>
-      <p class="lead">A UCI chess engine whose every completed depth reports <strong>exactly the score of a plain minimax search</strong>, found with alpha-beta, an exact hash table and up to 16 cooperating threads.</p>
+      <h1>Chessical <span>Free UCI chess engine</span></h1>
+      <p class="lead">Chessical is an open-source chess engine for Windows. Every completed depth reports <strong>exactly the score of a plain minimax search</strong>, found with alpha-beta, an exact hash table and cooperating threads.</p>
       <div class="btns">
         <a class="btn main" href="https://github.com/t3lmzZ/chessical/releases/latest/download/chessical.exe">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0l-5-5m5 5l5-5M4 21h16"/></svg>
@@ -252,7 +272,7 @@ footer a{color:var(--wood-ink)}
 verify: 44 positions, 352 iterations checked, <span class="ok">0 mismatches</span>  (engine 1.44 s / 136292008 nodes, reference 57.52 s / 2844360455 nodes, 16 threads)</pre>
       </div>
       <p class="note"><strong>Checked, not assumed.</strong> The built-in <code>verify</code> command compares every completed iteration with an independent, deliberately simple reference: plain alpha-beta without a hash table, and true minimax with no cutoffs at all for the low depths. This release passes with 1, 12 and 16 threads: at depths 7 and 8 on all 44 positions, and at depth 9 on 14 of them.</p>
-      <p class="note">Because it never prunes, Chessical reaches lower depths in the same time than engines that do. It is built for exact values at a given depth: checking other engines, teaching, experiments.</p>
+      <p class="note">Because it never prunes, Chessical reaches lower depths in the same time than engines that do. It is built for exact values at a given depth: checking other engines, teaching, experiments. <a href="exact-alpha-beta/#changed">How often pruning changes the score</a></p>
     </div>
   </div>
 </section>
@@ -331,6 +351,7 @@ verify: 44 positions, 352 iterations checked, <span class="ok">0 mismatches</spa
       <div><h3>Hidden memory latency</h3><p>Hash buckets are prefetched before they are needed: siblings two moves ahead, and the first grandchild of the next sibling.</p></div>
       <div><h3>One file for every CPU</h3><p>Four instruction-set levels in one executable, chosen at start-up, and a profile-guided optimized build.</p></div>
     </div>
+    <p class="more"><a href="exact-alpha-beta/">Which alpha-beta speedups keep the exact minimax score?</a> Measurements for each technique.</p>
   </div>
 </section>
 
@@ -340,9 +361,21 @@ verify: 44 positions, 352 iterations checked, <span class="ok">0 mismatches</spa
       <h2>Use it in any UCI chess GUI</h2>
       <ol class="steps">
         <li>Download <a href="https://github.com/t3lmzZ/chessical/releases/latest/download/chessical.exe"><code>chessical.exe</code></a> from the <a href="https://github.com/t3lmzZ/chessical/releases">latest release</a>.</li>
-        <li>Add it as a UCI engine in Arena, Cute Chess, BanksiaGUI, En Croissant or any other UCI chess GUI.</li>
+        <li>Add the file as a UCI engine in your chess program. The table shows where.</li>
         <li>For the most speed, set Threads to the number of logical processors. The default leaves two free for the rest of the computer.</li>
       </ol>
+      <div class="scroll">
+        <table>
+          <thead><tr><th>Chess program</th><th>Where to add <code>chessical.exe</code></th></tr></thead>
+          <tbody>
+            <tr><td>Arena</td><td>Engines → Install New Engine…</td></tr>
+            <tr><td>Cute Chess</td><td>Tools → Settings → Engines → +, protocol "uci"</td></tr>
+            <tr><td>BanksiaGUI</td><td>File → Settings → Engines → Add</td></tr>
+            <tr><td>En Croissant</td><td>Engines → Add new → Local, as "Binary file"</td></tr>
+            <tr><td>Nibbler</td><td>Engine → Choose engine…</td></tr>
+          </tbody>
+        </table>
+      </div>
       <h3 class="sub">Options</h3>
       <div class="scroll">
         <table>
@@ -400,7 +433,23 @@ verify: 44 positions, 352 iterations checked, <span class="ok">0 mismatches</spa
   </div>
 </section>
 
-<section class="band" id="credits">
+<section class="band" id="questions">
+  <div class="wrap">
+    <h2>Questions and answers</h2>
+    <div class="qa">
+      <div><h3>What is Chessical?</h3><p>Chessical is a free, open-source chess engine for Windows, written in C++. It works out moves and scores. A chess program such as Arena, Cute Chess, BanksiaGUI or En Croissant supplies the board and talks to it over the UCI protocol.</p></div>
+      <div><h3>How is it different from other chess engines?</h3><p>Most engines skip or shorten lines that look bad. Chessical never does. Its score for a completed depth is exactly the plain minimax score, and it is the same on every run, with one thread or sixteen.</p></div>
+      <div><h3>How strong is Chessical?</h3><p>About 2250 Elo on the CCRL Blitz scale with one thread, measured in 183 games (95% range 2205 to 2295). Engines that prune look deeper in the same time and are stronger.</p></div>
+      <div><h3>What is it good for?</h3><p>For checking the search of another engine, for teaching how minimax and alpha-beta work, and for experiments that need the true score of a depth. It also plays normal games in any UCI chess program.</p></div>
+      <div><h3>Is it free?</h3><p>Yes. It is open source under the MIT License, and it works offline.</p></div>
+      <div><h3>Does it run on Mac, Linux or phones?</h3><p>No, only on 64-bit Windows with an Intel or AMD processor. The source also has code for Linux, but that hasn't been tested.</p></div>
+      <div><h3>Why does Windows warn about the file?</h3><p>The program isn't signed, so Windows may show a warning before the first start. The SHA-256 checksum on the <a href="https://github.com/t3lmzZ/chessical/releases/latest">release page</a> shows whether your file is the original. You can also <a href="#build">build it yourself</a>.</p></div>
+      <div><h3>Is it related to other projects called Chessical?</h3><p>No. A JavaScript chess app, a game on itch.io and a service that turns chess games into music use the same name. This Chessical is the UCI engine by t3lmzZ, based on Leorik 1.0 by Thomas Jahn.</p></div>
+    </div>
+  </div>
+</section>
+
+<section class="band alt" id="credits">
   <div class="wrap credit">
     <h2>Built on Leorik</h2>
     <p>Chessical started as a C++ port of <a href="https://github.com/lithander/Leorik">Leorik</a> 1.0, a C# engine by Thomas Jahn. The evaluation, move generator and quiescence search are his work. The speed work, the parallel search and the verification were added in Chessical.</p>
@@ -412,7 +461,7 @@ verify: 44 positions, 352 iterations checked, <span class="ok">0 mismatches</spa
 <footer class="band">
   <div class="wrap">
     <span>Chessical 1.1 by t3lmzZ · MIT License</span>
-    <span><a href="https://github.com/t3lmzZ/chessical">Source on GitHub</a> · <a href="https://github.com/t3lmzZ/chessical/releases">Releases</a> · <a href="https://github.com/lithander/Leorik">Leorik</a></span>
+    <span><a href="exact-alpha-beta/">Exact alpha-beta</a> · <a href="https://github.com/t3lmzZ/chessical">Source on GitHub</a> · <a href="https://github.com/t3lmzZ/chessical/releases">Releases</a> · <a href="https://github.com/lithander/Leorik">Leorik</a></span>
   </div>
 </footer>
 

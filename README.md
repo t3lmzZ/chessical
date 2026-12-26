@@ -1,8 +1,8 @@
 # Chessical
 
-**An exact, fast, full-width chess engine.** Every completed iteration of depth *D* reports exactly the score that a plain minimax search of depth *D* computes. All of the engine's speed comes from finding that same value faster, never from searching less.
+**Chessical is a free UCI chess engine for Windows with exact minimax scores.** Every completed iteration of depth *D* reports exactly the score that a plain minimax search of depth *D* computes. All of the engine's speed comes from finding that same value faster, never from searching less.
 
-Chessical is a UCI engine in a single C++20 file. It is based on [Leorik 1.0](https://github.com/lithander/Leorik) by Thomas Jahn: it uses the same evaluation (tapered piece-square tables), move generator and quiescence search.
+The engine is a single C++20 file. It is based on [Leorik 1.0](https://github.com/lithander/Leorik) by Thomas Jahn: it uses the same evaluation (tapered piece-square tables), move generator and quiescence search.
 
 **Website:** [t3lmzz.github.io/chessical](https://t3lmzz.github.io/chessical/) · **Download:** [chessical.exe](https://github.com/t3lmzZ/chessical/releases/latest/download/chessical.exe) (Windows, any x86-64 CPU)
 
@@ -32,6 +32,8 @@ The transposition table only ends a search with an entry that was searched to ex
 
 This makes Chessical a tool for exact values at a given depth: for checking other engines, for teaching, and for experiments. Because it never prunes, it reaches lower depths in the same time than engines that do.
 
+**Measured:** [Which alpha-beta speedups keep the exact minimax score?](https://t3lmzz.github.io/chessical/exact-alpha-beta/) shows what each exact technique saves, and how often the usual shortcuts change the score. With six of them in a test build, 90 of 352 scores changed.
+
 ## Speed
 
 Measured on an Intel Core i5-13450HX (6 performance + 4 efficiency cores, 16 threads, Windows 11), built with `build.ps1`: the built-in `bench 10` takes 15.0 s with 1 thread and 1.9 s with 16. The threads together search only about 1.2× the nodes of a single thread.
@@ -47,7 +49,7 @@ Where the speed comes from, without changing any result:
 
 ## Using it
 
-Download `chessical.exe` from the [Releases](https://github.com/t3lmzZ/chessical/releases) page (Windows, x86-64) and add it to any UCI chess GUI, for example Arena, Cute Chess, BanksiaGUI or En Croissant.
+Download `chessical.exe` from the [Releases](https://github.com/t3lmzZ/chessical/releases) page (Windows, x86-64) and add it to any UCI chess GUI, for example Arena, Cute Chess, BanksiaGUI or En Croissant ([where to add it](https://t3lmzz.github.io/chessical/#use)).
 
 UCI options:
 
@@ -118,3 +120,5 @@ Then sign out and in again. The line `info string Hash 1024 MB, large pages yes`
 Chessical started as a C++ port of [Leorik](https://github.com/lithander/Leorik) 1.0, a C# engine by Thomas Jahn. The evaluation, move generator and quiescence search are his work. The speed work, the parallel search and the verification were added in Chessical.
 
 Released under the MIT License, see [LICENSE](LICENSE).
+
+Other projects called Chessical, among them a JavaScript chess app, a game on itch.io and a music service, are not related to this engine.

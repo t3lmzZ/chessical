@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Which alpha-beta speedups keep the exact minimax score?</title>
+<meta name="description" content="PVS, a same-depth hash table and killer moves change no score. Null move pruning and late move reductions do. Every technique measured on 44 chess positions.">
+<meta name="robots" content="max-image-preview:large">
+<meta name="author" content="t3lmzZ">
+<meta property="og:type" content="article">
+<meta property="og:title" content="Which alpha-beta speedups keep the exact minimax score?">
+<meta property="og:description" content="Measured on 44 chess positions: the exact techniques search 13.6 times fewer positions and change no score. Six common shortcuts change 90 of 352.">
+<meta property="og:url" content="https://t3lmzz.github.io/chessical/exact-alpha-beta/">
+<meta property="og:site_name" content="Chessical">
+<meta property="og:image" content="https://t3lmzz.github.io/chessical/chessical-chess-engine.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Chessical, a free UCI chess engine, next to a chessboard with an arrow for the best move">
+<meta property="article:published_time" content="2026-12-26">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="canonical" href="https://t3lmzz.github.io/chessical/exact-alpha-beta/">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../favicon-96.png" type="image/png" sizes="96x96">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "TechArticle",
+      "headline": "Which alpha-beta speedups keep the exact minimax score?",
+      "description": "Which search techniques of a chess engine return exactly the plain minimax score, which ones change it, and by how much: measured on 44 positions with the chess engine Chessical.",
+      "url": "https://t3lmzz.github.io/chessical/exact-alpha-beta/",
+      "mainEntityOfPage": "https://t3lmzz.github.io/chessical/exact-alpha-beta/",
+      "image": "https://t3lmzz.github.io/chessical/chessical-chess-engine.png",
+      "datePublished": "2026-12-26",
+      "dateModified": "2026-12-26",
+      "inLanguage": "en",
+      "author": { "@type": "Person", "name": "t3lmzZ", "url": "https://github.com/t3lmzZ" },
+      "about": { "@type": "SoftwareApplication", "@id": "https://t3lmzz.github.io/chessical/#software", "name": "Chessical", "url": "https://t3lmzz.github.io/chessical/", "applicationCategory": "GameApplication", "operatingSystem": "Windows" }
+    },
+    {
+      "@type": "BreadcrumbList",
+      "itemListElement": [
+        { "@type": "ListItem", "position": 1, "name": "Chessical", "item": "https://t3lmzz.github.io/chessical/" },
+        { "@type": "ListItem", "position": 2, "name": "Exact alpha-beta" }
+      ]
+    }
+  ]
+}
+</script>
+<style>
+:root{color-scheme:light dark;
+  --bg:#ffffff;--alt:#f6efe4;--ink:#191919;--ink2:#5c5c5c;--line:#e3d9ca;--card:#ffffff;
+  --accent:#257de0;--s1:#257de0;--wood:#26190f;--wood2:#3b2717;--wood-ink:#f7ecdc;--wood-ink2:#cdb89c;--arrow:#3d8ff0;
+  --sans:system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+  --mono:ui-monospace,"Cascadia Mono",Consolas,"SF Mono",Menlo,monospace}
+@media (prefers-color-scheme:dark){:root{
+  --bg:#191919;--alt:#211a15;--ink:#efefef;--ink2:#a6a6a6;--line:#3a3029;--card:#191919;
+  --accent:#338ced;--s1:#338ced;--wood:#1b120c;--wood2:#2b1c11}}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:16px}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.65 var(--sans);overflow-x:clip}
+a{color:var(--accent)}
+a:focus-visible,summary:focus-visible,.bar:focus-visible{outline:3px solid var(--arrow);outline-offset:3px;border-radius:4px}
+h1,h2{line-height:1.1;margin:0;text-wrap:balance}
+h1{font-size:clamp(34px,5.4vw,56px);font-weight:800;letter-spacing:-.02em;margin-bottom:20px}
+h2{font-size:clamp(25px,3.2vw,33px);font-weight:800;letter-spacing:-.01em;margin:clamp(44px,6vw,64px) 0 14px}
+p{margin:0 0 16px}
+code,pre{font-family:var(--mono);font-size:15px}
+.band{padding-block:clamp(36px,5vw,64px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:820px;margin:0 auto}
+.hero{background:linear-gradient(160deg,var(--wood2),var(--wood));color:var(--wood-ink);padding-top:0}
+nav{display:flex;flex-wrap:wrap;align-items:center;gap:8px 24px;padding-block:18px;max-width:820px;margin:0 auto clamp(20px,4vw,44px)}
+.brand{display:flex;align-items:center;gap:10px;font-weight:800;font-size:20px;color:var(--wood-ink);text-decoration:none;margin-right:auto}
+.brand svg{width:26px;height:26px}
+nav .links{display:flex;flex-wrap:wrap;gap:4px 20px}
+nav .links a{color:var(--wood-ink2);text-decoration:none;font-size:16px;padding:10px 0}
+nav .links a:hover{color:var(--wood-ink)}
+.lead{font-size:clamp(18px,2vw,20px);color:var(--wood-ink2)}
+.lead a{color:var(--wood-ink)}
+.meta{font-size:15px;color:var(--wood-ink2);margin:0}
+.meta a{color:inherit}
+main .wrap>h2:first-child{margin-top:0}
+.scroll{overflow-x:auto;margin-bottom:22px}
+table{border-collapse:collapse;width:100%;font-size:16px;line-height:1.5;margin-bottom:8px}
+th,td{text-align:left;padding:11px 18px 11px 0;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:700;font-size:15px;color:var(--ink2)}
+.tech td:first-child{width:36%;font-weight:600}
+.tech td:last-child,.tech th:last-child,.num td:last-child,.num th:last-child{padding-right:0}
+.num td+td,.num th+th{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.num th+th{white-space:normal}
+.num tr.tot td{font-weight:700}
+.note{font-size:15px;color:var(--ink2)}
+ul{margin:0 0 16px;padding-left:22px}
+li{margin-bottom:10px}
+.chart{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:clamp(18px,3vw,30px);margin:22px 0}
+.cap{font-size:15px;color:var(--ink2);margin-bottom:20px}
+.row{display:grid;grid-template-columns:minmax(0,13.5em) minmax(0,1fr) 3.4em;align-items:center;gap:12px;margin-bottom:6px;font-size:15px}
+.row .val{font-size:16px;font-weight:700;font-variant-numeric:tabular-nums}
+.trk{display:block;height:22px}
+.bar{display:block;position:relative;height:22px;border-radius:0 4px 4px 0;min-width:4px;background:var(--s1)}
+.bar:hover::after,.bar:focus-visible::after{content:attr(data-tip);position:absolute;left:0;bottom:calc(100% + 6px);z-index:2;background:var(--ink);color:var(--bg);font-size:14px;padding:5px 10px;border-radius:6px;white-space:nowrap}
+details{margin-top:14px;font-size:16px}
+summary{cursor:pointer;color:var(--accent);min-height:44px;display:flex;align-items:center}
+.term{background:#14100c;color:#e9dfcf;border-radius:12px;padding:18px 22px;margin:0 0 18px}
+.term pre{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.55}
+.term .pr{color:#8fbcf5}.term .ok{color:#8ee39d}
+.btns{display:flex;flex-wrap:wrap;gap:12px;margin:26px 0 8px}
+.btn{display:inline-flex;align-items:center;min-height:48px;padding:12px 22px;border-radius:10px;font-weight:700;text-decoration:none}
+.btn.main{background:#257de0;color:#fff}.btn.main:hover{background:#1f6bc2}
+.btn.ghost{color:var(--ink);border:1.5px solid var(--line)}.btn.ghost:hover{border-color:var(--ink2)}
+footer{background:var(--wood);color:var(--wood-ink2);font-size:15px}
+footer .wrap{display:flex;flex-wrap:wrap;gap:10px 28px;justify-content:space-between}
+footer a{color:var(--wood-ink)}
+@media (max-width:600px){
+  table{font-size:15px}th,td{padding-right:12px}.tech td:first-child{width:38%}
+  .row{grid-template-columns:minmax(0,1fr) 3.4em;gap:2px 12px;margin-bottom:12px}.row .lab{grid-column:1/-1}}
+</style>
+</head>
+<body>
+
+<header class="hero band">
+  <nav aria-label="Main">
+    <a class="brand" href="../">
+      <svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="6" fill="#f0d9b5"/><path d="M16 0H26A6 6 0 0 1 32 6V16H16ZM0 16H16V32H6A6 6 0 0 1 0 26Z" fill="#b58863"/></svg>
+      Chessical
+    </a>
+    <div class="links">
+      <a href="../">Chess engine</a>
+      <a href="../#use">Download</a>
+      <a href="../#questions">Questions</a>
+      <a href="https://github.com/t3lmzZ/chessical">GitHub</a>
+    </div>
+  </nav>
+  <div class="wrap">
+    <h1>Which <span style="white-space:nowrap">alpha-beta</span> speedups keep the exact minimax score?</h1>
+    <p class="lead">Everything that only changes the order of the search, or reuses the result of exactly the same search, keeps the score. Everything that skips or shortens a line on a guess can change it. This page goes through the common techniques and shows what each one does to the scores, measured with the chess engine <a href="../">Chessical</a>.</p>
+    <p class="meta">By <a href="https://github.com/t3lmzZ">t3lmzZ</a> · December 26, 2026 · measured with Chessical 1.1</p>
+  </div>
+</header>
+
+<main class="band">
+<div class="wrap">
+
+<h2 id="exact">Techniques that keep the score</h2>
+<p>Alpha-beta itself is exact: at the root it returns the same score as plain minimax, whatever the order of the moves. These techniques don't change that. Chessical uses all of them except aspiration windows.</p>
+<div class="scroll">
+<table class="tech">
+<thead><tr><th>Technique</th><th>Why the score stays the same</th></tr></thead>
+<tbody>
+<tr><td>Iterative deepening</td><td>Every depth is a complete search. The earlier ones only improve the order of the moves.</td></tr>
+<tr><td>Move ordering: captures first, killer moves, history</td><td>Every move is still searched, unless alpha-beta itself cuts it off.</td></tr>
+<tr><td>Principal variation search (PVS)</td><td>Later moves are first tested with a null window, which only asks whether they are better. If one is, it is searched again with the full window.</td></tr>
+<tr><td>Aspiration windows</td><td>A score outside the window leads to a new search with a wider one.</td></tr>
+<tr><td>Hash table (transposition table), same depth only</td><td>The stored score comes from the identical search. The <a href="#hash">conditions</a> are stricter than in most engines.</td></tr>
+<tr><td>Enhanced transposition cutoffs (ETC)</td><td>All replies are looked up in the hash table before the first one is searched. If one of them already refutes the position, the search would have found it too.</td></tr>
+<tr><td>Skipping last-ply moves that provably can't matter</td><td>After the last ply the opponent can at least leave everything as it is (stand pat). So a move without check is worth at most the evaluation after it.</td></tr>
+<tr><td>Parallel search with the same hash table rules</td><td>The threads share the work, but everything in the hash table is still an exact score or a proven bound.</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2 id="shortcuts">Techniques that can change the score</h2>
+<p>Most strong engines use these. They make an engine play better, but its "depth 10" is no longer the minimax score of depth 10.</p>
+<div class="scroll">
+<table class="tech">
+<thead><tr><th>Technique</th><th>What changes the score</th></tr></thead>
+<tbody>
+<tr><td>Hash entries from deeper searches</td><td>The stored score is usually the better one, but it belongs to another depth.</td></tr>
+<tr><td>Null move pruning</td><td>It assumes that moving is never worse than passing, and it checks that with a shorter search. Both can be wrong.</td></tr>
+<tr><td>Late move reductions (LMR)</td><td>Moves late in the list are searched less deeply. Whatever lies beyond that depth is missed.</td></tr>
+<tr><td>Futility pruning, razoring</td><td>They skip moves by a margin. That is only exact if no move can gain more than the margin.</td></tr>
+<tr><td>Delta pruning, skipping losing captures</td><td>They leave captures out of the quiescence search because of an estimate.</td></tr>
+<tr><td>Check extensions, singular extensions</td><td>They search some lines more deeply. That often helps, but it is a different search.</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2 id="savings">What the exact techniques save</h2>
+<p>Together they search 13.6 times fewer positions than plain alpha-beta. All six versions in the chart return the same 308 scores.</p>
+<div class="chart" role="group" aria-label="Positions searched, in millions; every row adds one technique to the row above">
+  <p class="cap">Millions of positions searched to finish depths 1 to 7 on 44 test positions with one thread. Every row adds one technique to the row above.</p>
+  <div class="row"><span class="lab">Alpha-beta, captures first</span><span class="trk"><span class="bar" style="width:100%" tabindex="0" data-tip="410,656,532 positions"></span></span><span class="val">410.7</span></div>
+  <div class="row"><span class="lab">+ killer moves and history</span><span class="trk"><span class="bar" style="width:26.29%" tabindex="0" data-tip="107,964,750 positions"></span></span><span class="val">108.0</span></div>
+  <div class="row"><span class="lab">+ hash table, same depth only</span><span class="trk"><span class="bar" style="width:8.89%" tabindex="0" data-tip="36,499,319 positions"></span></span><span class="val">36.5</span></div>
+  <div class="row"><span class="lab">+ PVS</span><span class="trk"><span class="bar" style="width:7.68%" tabindex="0" data-tip="31,518,752 positions"></span></span><span class="val">31.5</span></div>
+  <div class="row"><span class="lab">+ ETC</span><span class="trk"><span class="bar" style="width:7.45%" tabindex="0" data-tip="30,587,617 positions"></span></span><span class="val">30.6</span></div>
+  <div class="row"><span class="lab">+ losing captures last</span><span class="trk"><span class="bar" style="width:7.33%" tabindex="0" data-tip="30,106,208 positions"></span></span><span class="val">30.1</span></div>
+  <details>
+    <summary>Show the numbers as a table</summary>
+    <div class="scroll">
+    <table class="num">
+      <thead><tr><th>Search</th><th>Positions searched</th><th>Scores changed</th></tr></thead>
+      <tbody>
+        <tr><td>Alpha-beta, captures first</td><td>410,656,532</td><td>0 of 308</td></tr>
+        <tr><td>+ killer moves and history</td><td>107,964,750</td><td>0 of 308</td></tr>
+        <tr><td>+ hash table, same depth only</td><td>36,499,319</td><td>0 of 308</td></tr>
+        <tr><td>+ PVS</td><td>31,518,752</td><td>0 of 308</td></tr>
+        <tr><td>+ ETC</td><td>30,587,617</td><td>0 of 308</td></tr>
+        <tr><td>+ losing captures last</td><td>30,106,208</td><td>0 of 308</td></tr>
+      </tbody>
+    </table>
+    </div>
+  </details>
+</div>
+<p>Good move ordering saves the most, and the hash table comes second. PVS and ETC add little here because those two have already done most of the work. Plain minimax without any cutoff isn't in the chart because it is out of reach: from the starting position alone, depth 7 means 3,195,901,860 move sequences, and that is before the quiescence search.</p>
+
+<h2 id="changed">How often the shortcuts change the score</h2>
+<p>For this test, textbook versions of six shortcuts were added to a test build of Chessical, one at a time. The table compares the scores of depths 1 to 8 on the same 44 positions with the exact ones.</p>
+<div class="scroll">
+<table class="num">
+<thead><tr><th>Shortcut</th><th>Scores changed<br>(of 352)</th><th>Positions searched<br>(millions)</th></tr></thead>
+<tbody>
+<tr><td>None: exact search</td><td>0</td><td>107.8</td></tr>
+<tr><td>Hash entries from deeper searches</td><td>4</td><td>107.2</td></tr>
+<tr><td>Null move pruning (R&nbsp;=&nbsp;2)</td><td>6</td><td>29.4</td></tr>
+<tr><td>Late move reductions (quiet, from move 5, one ply less)</td><td>77</td><td>14.5</td></tr>
+<tr><td>Futility pruning at the last ply (margin&nbsp;200)</td><td>0</td><td>105.5</td></tr>
+<tr><td>Delta pruning (margin&nbsp;200)</td><td>4</td><td>97.0</td></tr>
+<tr><td>No losing captures in the quiescence search</td><td>28</td><td>85.9</td></tr>
+<tr class="tot"><td>All six together</td><td>90</td><td>5.8</td></tr>
+</tbody>
+</table>
+</div>
+<p>Late move reductions change the most: 77 scores in 32 of the 44 positions. Null move pruning saves nearly three quarters of the work and changed only 6 scores. Futility pruning changed none, and there is a simple reason: in Chessical's evaluation hardly any quiet move can gain 200 centipawns, so the guess is as good as a proof. With a margin of 50, two scores changed.</p>
+<p>A changed score isn't always a worse one. It just isn't the score of that depth anymore, and two engines with different shortcuts can't be compared depth by depth.</p>
+
+<h2 id="hash">What makes a hash table exact</h2>
+<p>The hash table is where exactness gets lost most easily. Chessical follows five rules:</p>
+<ul>
+<li><strong>Same remaining depth.</strong> A stored score only ends the search of a position if it comes from a search of exactly the same remaining depth. Most engines also accept deeper ones.</li>
+<li><strong>Same game so far.</strong> A position that already occurred in the game counts as a draw when it comes up again. So a score stored before a move was played in the game doesn't count afterwards.</li>
+<li><strong>No draws that depend on the path.</strong> Whether a position repeats within the search depends on how it was reached, and the hash table doesn't know that. This is the graph history interaction problem. Chessical only counts repetitions of positions from the game itself, and it doesn't count moves for the fifty-move rule.</li>
+<li><strong>Mate scores count from the position.</strong> The distance to mate is stored as seen from the stored position, not from the root.</li>
+<li><strong>Stored moves are checked before they are played.</strong> Two positions can share a 64-bit key. That happens less than once in 100 billion lookups, but a move that doesn't fit the position could corrupt the board.</li>
+</ul>
+
+<h2 id="threads">Sixteen threads, the same score</h2>
+<p>Chessical's threads search one tree together and share one hash table. A thread puts off moves that another thread is searching right now, as in the ABDADA algorithm. It leaves a line as soon as another thread has finished a position above it, and at principal variation nodes the threads share the best score found so far. Sixteen threads search about 1.2 times as many positions as one, and every completed depth has the same score.</p>
+
+<h2 id="test">How to test that a search is exact</h2>
+<p>Write a second search that is as simple as possible: plain alpha-beta without a hash table, and real minimax for the low depths. Then compare the score of every completed depth, not only the last one, with one thread and with many. In Chessical, the <code>verify</code> command does this:</p>
+<div class="term" role="region" aria-label="Output of the verify command">
+<pre><span class="pr">&gt;</span> verify 8 3 1
+verify: 44 positions, 352 iterations checked, <span class="ok">0 mismatches</span>  (engine 1.44 s / 136292008 nodes, reference 57.52 s / 2844360455 nodes, 16 threads)</pre>
+</div>
+<p>You need this test, but it isn't enough. A pre-release build of Chessical 1.1 passed it and still crashed about once in 50 to 60 long games. The engine computed the hash key of an upcoming move ahead of time and remembered it by the move's place in the list. When losing captures were moved to the end of the list, the places changed, and a few keys were wrong: 162 of 332 million. Results were stored under the wrong positions, and a move from such an entry later removed a king from the board.</p>
+<p>What found it was a test build that recomputes every hash key from the board and checks every move that comes out of the hash table. It needs about a minute, and it is worth running after every change to hashing or move ordering.</p>
+
+<h2 id="use">When exact scores are worth it</h2>
+<p>To win games, an engine should prune. In the test above, the six shortcuts together cut the work by a factor of 19, enough for about two more plies in the same time. An exact search is worth it where the score itself matters: as a reference for testing another engine, for teaching how minimax and alpha-beta work, and for experiments like this one.</p>
+<p>Chessical is free and open source. It runs on Windows in any chess program that supports UCI engines.</p>
+<div class="btns">
+  <a class="btn main" href="../">Get Chessical</a>
+  <a class="btn ghost" href="https://github.com/t3lmzZ/chessical">Source on GitHub</a>
+</div>
+
+<h2 id="method">How it was measured</h2>
+<p class="note">All runs used one thread and a 128 MB hash table, so the numbers of positions are the same on every run and every computer. The 44 positions are those of the <code>verify</code> command, from openings to mates and endgames. Every position that gets evaluated counts, including moves that the last-ply rule rules out without playing them. The exact scores were checked against the reference search at every depth. The shortcuts are simple versions without tuning; the ones in a strong engine are more aggressive, so they save more and change more.</p>
+
+</div>
+</main>
+
+<footer class="band">
+  <div class="wrap">
+    <span><a href="../">Chessical</a>, a free UCI chess engine by t3lmzZ</span>
+    <span><a href="https://github.com/t3lmzZ/chessical">Source on GitHub</a> · <a href="https://github.com/t3lmzZ/chessical/releases">Releases</a></span>
+  </div>
+</footer>
+</body>
+</html>
