@@ -143,7 +143,7 @@ footer a{color:var(--wood-ink)}
 <div class="wrap">
 
 <h2 id="exact">Techniques that keep the score</h2>
-<p>Alpha-beta itself is exact: at the root it returns the same score as plain minimax, whatever the order of the moves. These techniques don't change that. Chessical uses all of them except aspiration windows.</p>
+<p>Alpha-beta itself is exact: at the root it returns the same score as plain minimax, whatever the order of the moves. These techniques don't change that. Chessical uses all of them except aspiration windows, which were just as exact in its tests but saved nothing.</p>
 <div class="scroll">
 <table class="tech">
 <thead><tr><th>Technique</th><th>Why the score stays the same</th></tr></thead>
@@ -206,7 +206,7 @@ footer a{color:var(--wood-ink)}
 <p>Good move ordering saves the most, and the hash table comes second. PVS and ETC add little here because those two have already done most of the work. Plain minimax without any cutoff isn't in the chart because it is out of reach: from the starting position alone, depth 7 means 3,195,901,860 move sequences, and that is before the quiescence search.</p>
 
 <h2 id="changed">How often the shortcuts change the score</h2>
-<p>For this test, textbook versions of six shortcuts were added to a test build of Chessical, one at a time. The table compares the scores of depths 1 to 8 on the same 44 positions with the exact ones.</p>
+<p>For this test, textbook versions of six shortcuts were added to a test build of Chessical, one at a time. The table compares their scores with the exact ones on the same 44 positions, this time for depths 1 to 8, one ply deeper than in the chart above.</p>
 <div class="scroll">
 <table class="num">
 <thead><tr><th>Shortcut</th><th>Scores changed<br>(of 352)</th><th>Positions searched<br>(millions)</th></tr></thead>
