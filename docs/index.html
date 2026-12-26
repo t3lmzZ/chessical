@@ -5,11 +5,11 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="google-site-verification" content="-qcwUztOovVposv4-2iMFrK-ykbSyUhbckiU0QXttu4">
 <title>Chessical – free UCI chess engine with exact minimax scores</title>
-<meta name="description" content="Chessical is a free, open-source UCI chess engine for Windows. Every completed depth gives exactly the plain minimax score. About 2250 Elo, multithreaded.">
+<meta name="description" content="Chessical is a free, open-source UCI chess engine for Windows. Every completed depth gives exactly the plain minimax score. About 2270 Elo, multithreaded.">
 <meta name="robots" content="max-image-preview:large">
 <meta property="og:type" content="website">
 <meta property="og:title" content="Chessical – free UCI chess engine with exact minimax scores">
-<meta property="og:description" content="Every completed depth is exactly the plain minimax value. Up to 40 times as fast as the Leorik 1.0 it is based on, and about 150 Elo stronger on a single thread. Free, MIT license, Windows x86-64.">
+<meta property="og:description" content="Every completed depth is exactly the plain minimax value. Up to 40 times as fast as the Leorik 1.0 it is based on, and 100 to 170 Elo stronger on a single thread. Free, MIT license, Windows x86-64.">
 <meta property="og:url" content="https://t3lmzz.github.io/chessical/">
 <meta property="og:site_name" content="Chessical">
 <meta property="og:image" content="https://t3lmzz.github.io/chessical/chessical-chess-engine.png">
@@ -279,31 +279,31 @@ verify: 44 positions, 352 iterations checked, <span class="ok">0 mismatches</spa
 
 <section class="band alt" id="strength">
   <div class="wrap">
-    <h2>About 150 Elo stronger than the original</h2>
+    <h2>100 to 170 Elo stronger than the original</h2>
     <p class="lead">Chessical 1.1 and Leorik 1.0, the original C# engine it is based on, judge positions the same way and both search every move to full depth. Chessical just gets deeper in the same time.</p>
     <div class="pair">
       <div class="chart">
         <h3>Rating</h3>
         <p class="cap">CCRL Blitz scale, 1 thread. Lines show the 95% range.</p>
-        <div class="dots" role="img" aria-label="CCRL Blitz rating with 95% range: Leorik 1.0 2101 plus or minus 20, Chessical 1.1 2250 (2205 to 2295)">
+        <div class="dots" role="img" aria-label="CCRL Blitz rating with 95% range: Leorik 1.0 2101 plus or minus 20, Chessical 1.1 2270 (2215 to 2325)">
           <span class="lab">Leorik 1.0 (C#)</span>
           <span class="dtrk" style="--n:6"><span class="err s2" style="left:10.33%;width:13.33%"></span><span class="dot s2" style="left:17.00%"></span><span class="dval" style="left:17.00%">2101</span></span>
           <span class="lab">Chessical 1.1</span>
-          <span class="dtrk" style="--n:6"><span class="err s1" style="left:51.67%;width:30.00%"></span><span class="dot s1" style="left:66.67%"></span><span class="dval" style="left:66.67%">2250</span></span>
+          <span class="dtrk" style="--n:6"><span class="err s1" style="left:55.00%;width:36.67%"></span><span class="dot s1" style="left:73.33%"></span><span class="dval" style="left:73.33%">2270</span></span>
           <span class="gap"></span>
           <span class="axis"><span style="left:0.00%">2050</span><span style="left:16.67%">2100</span><span style="left:33.33%">2150</span><span style="left:50.00%">2200</span><span style="left:66.67%">2250</span><span style="left:83.33%">2300</span><span style="left:100.00%">2350</span></span>
         </div>
       </div>
       <div class="chart">
         <h3>Head to head</h3>
-        <p class="cap">37 games, 1 thread each, same time for both: Chessical scores 69%.</p>
-        <div class="wdl" role="img" aria-label="Chessical 1.1 against Leorik 1.0: 20 wins, 11 draws, 6 losses">
-          <span class="w" style="flex:20"></span><span class="d" style="flex:11"></span><span class="l" style="flex:6"></span>
+        <p class="cap">100 games, 1 thread each, same time for both: Chessical scores 64.5%, a lead of about 100 Elo.</p>
+        <div class="wdl" role="img" aria-label="Chessical 1.1 against Leorik 1.0: 53 wins, 23 draws, 24 losses">
+          <span class="w" style="flex:53"></span><span class="d" style="flex:23"></span><span class="l" style="flex:24"></span>
         </div>
-        <p class="wdlkey"><span><i class="sw s1"></i> <b>20</b> won by Chessical</span><span><i class="sw n"></i> <b>11</b> drawn</span><span><i class="sw s2"></i> <b>6</b> won by Leorik</span></p>
+        <p class="wdlkey"><span><i class="sw s1"></i> <b>53</b> won by Chessical</span><span><i class="sw n"></i> <b>23</b> drawn</span><span><i class="sw s2"></i> <b>24</b> won by Leorik</span></p>
       </div>
     </div>
-    <p class="note" style="margin-top:22px">Leorik 1.0's rating is the one the <a href="https://computerchess.org.uk/ccrl/404/">CCRL Blitz list</a> publishes. Chessical's comes from 183 games against five engines with CCRL ratings, Leorik 1.0 among them, under CCRL's conditions: 1 thread, 128 MB hash, no pondering, and the time for 2 minutes + 1 second per move on CCRL's reference computer (about 145 s + 1.2 s on this one). The range includes the uncertainty of the opponents' ratings.</p>
+    <p class="note" style="margin-top:22px">Leorik 1.0's rating is the one the <a href="https://computerchess.org.uk/ccrl/404/">CCRL Blitz list</a> publishes. Chessical's comes from 500 games (50 openings), 100 against each of five engines with CCRL ratings, Leorik 1.0 among them. The conditions follow CCRL's: 1 thread, 128 MB hash, no pondering, and the time for 2 minutes + 1 second per move on CCRL's reference computer (about 143 s + 1.2 s on this one). The range covers chance, the uncertainty of the opponents' ratings and the differences between opponents. Chessical did less well against Leorik 1.0 than against the other four, so its lead in direct games is smaller than the rating difference.</p>
   </div>
 </section>
 
@@ -439,7 +439,7 @@ verify: 44 positions, 352 iterations checked, <span class="ok">0 mismatches</spa
     <div class="qa">
       <div><h3>What is Chessical?</h3><p>Chessical is a free, open-source chess engine for Windows, written in C++. It works out moves and scores. A chess program such as Arena, Cute Chess, BanksiaGUI or En Croissant supplies the board and talks to it over the UCI protocol.</p></div>
       <div><h3>How is it different from other chess engines?</h3><p>Most engines skip or shorten lines that look bad. Chessical never does. Its score for a completed depth is exactly the plain minimax score, and it is the same on every run, with one thread or sixteen.</p></div>
-      <div><h3>How strong is Chessical?</h3><p>About 2250 Elo on the CCRL Blitz scale with one thread, measured in 183 games (95% range 2205 to 2295). Engines that prune look deeper in the same time and are stronger.</p></div>
+      <div><h3>How strong is Chessical?</h3><p>About 2270 Elo on the CCRL Blitz scale with one thread, measured in 500 games (95% range 2215 to 2325). Engines that prune look deeper in the same time and are stronger.</p></div>
       <div><h3>What is it good for?</h3><p>For checking the search of another engine, for teaching how minimax and alpha-beta work, and for experiments that need the true score of a depth. It also plays normal games in any UCI chess program.</p></div>
       <div><h3>Is it free?</h3><p>Yes. It is open source under the MIT License, and it works offline.</p></div>
       <div><h3>Does it run on Mac, Linux or phones?</h3><p>No, only on 64-bit Windows with an Intel or AMD processor. The source also has code for Linux, but that hasn't been tested.</p></div>
@@ -460,7 +460,7 @@ verify: 44 positions, 352 iterations checked, <span class="ok">0 mismatches</spa
 
 <footer class="band">
   <div class="wrap">
-    <span>Chessical 1.1 by t3lmzZ · MIT License</span>
+    <span>Chessical 1.1 by <a href="https://t3lmzz.github.io/">t3lmzZ</a> · MIT License</span>
     <span><a href="exact-alpha-beta/">Exact alpha-beta</a> · <a href="https://github.com/t3lmzZ/chessical">Source on GitHub</a> · <a href="https://github.com/t3lmzZ/chessical/releases">Releases</a> · <a href="https://github.com/lithander/Leorik">Leorik</a></span>
   </div>
 </footer>

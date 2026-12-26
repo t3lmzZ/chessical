@@ -12,11 +12,11 @@ Both engines judge positions with the same evaluation and search every move to f
 
 | | Leorik 1.0 (C#) | Chessical 1.1 |
 |---|---|---|
-| Playing strength (CCRL Blitz, 1 thread) | 2101 ± 20 | **2250** ± 45 |
+| Playing strength (CCRL Blitz, 1 thread) | 2101 ± 20 | **2270** ± 55 |
 | Time to depth 10, five test positions | 78.1 s | 15.7 s with 1 thread, 1.9 s with 16 |
 | Threads | 1 | up to 256 |
 
-The rating of Leorik 1.0 is the one [CCRL](https://computerchess.org.uk/ccrl/404/) publishes. Chessical's was measured in 183 games against five engines with CCRL ratings, Leorik 1.0 among them, under CCRL's conditions (1 thread, 128 MB hash, no pondering, time control equal to 2 minutes + 1 second per move on CCRL's reference computer). In the 37 games against Leorik 1.0 it scored 69%: 20 wins, 11 draws and 6 losses. 115 of the games were played by a pre-release build of 1.1 with a rare bug that has since been fixed; it searches at the same speed.
+The rating of Leorik 1.0 is the one [CCRL](https://computerchess.org.uk/ccrl/404/) publishes. Chessical's was measured in 500 games (50 openings), 100 against each of five engines with CCRL ratings, Leorik 1.0 among them, under CCRL's conditions (1 thread, 128 MB hash, no pondering, time control equal to 2 minutes + 1 second per move on CCRL's reference computer). In the 100 games against Leorik 1.0 it scored 64.5%: 53 wins, 23 draws and 24 losses, a lead of about 100 Elo. The range covers chance, the uncertainty of the opponents' ratings and the differences between opponents: taken one by one, they point to ratings from 2205 to 2345.
 
 ## What "exact" means
 
