@@ -1,5 +1,5 @@
 // =====================================================================================================
-//  Chessical 1.0  -  exact full-width chess engine: single-file C++20, multithreaded, big lock-free hash table
+//  Chessical 1.1  -  exact full-width chess engine: single-file C++20, multithreaded, big lock-free hash table
 //
 //  Based on Leorik 1.0 by Thomas Jahn (lithander), C#: the same evaluation (tapered PSTs), move generator and
 //  quiescence search. The search is FULL WIDTH: no null move, no reductions, no futility/delta/SEE pruning,
@@ -17,22 +17,35 @@
 //     of one thread instead of ~1.35x. The threads and their search state live as long as the engine: a 'go' with
 //     16 threads costs ~0.1 ms instead of ~1.6 ms
 //   - enhanced transposition cutoffs (Searcher::transpositionCutoff)
-//   - leaf shortcuts: most quiescence nodes stand pat at once, and their score (exactly alpha for the parent) follows
-//     from the incremental evaluation alone - those moves are not played, and the quiet moves of remaining == 1
-//     nodes are counted per piece using a bound on what a quiet move can gain (Board::isQuietLeafMove, leafQuiets)
+//   - work at the leaves only where it can matter (1.1: 40-50% faster than 1.0). A plain move that gives no check
+//     leads to a position where the opponent can stand pat, so if its evaluation is <= alpha it changes nothing: it
+//     isn't played, nor tested for legality, nor even generated - captures are ruled out by the kind of victim (half
+//     of all quiescence nodes are 400 or more below alpha: hardly any capture helps there), quiet moves by the piece
+//     (Board::LeafView, usefulVictims, Searcher::leafCaptures). The comparison with alpha needs no floating point and
+//     decides exactly like the evaluation itself. The nodes above the quiescence search have a function of their own
+//     without the machinery only deeper nodes need (evaluateLeafParent), and in check only king moves, captures of
+//     the checking piece and blocks are generated (Board::evasionTargets) - most other moves there were illegal and
+//     had to be played to find out. A move that certainly gives no check marks the position it leads to, which then
+//     needn't look for one (Board::Safe: half of all quiescence nodes)
+//   - order (exact: every move is searched all the same): captures that lose material (static exchange evaluation)
+//     after the quiet moves, and those by history, in nodes at least 4 plies above the leaves
 //   - memory latency: a hash table probe that misses the caches waits ~500 cycles for DRAM plus a page walk. So the
 //     buckets are requested long before they are read: the child of the stored best move right after a node's own
 //     probe; every sibling two moves before it is searched; at remaining >= 3 also the first grandchild of the next
 //     sibling (that sibling's bucket has arrived by then and names its best move); and the killer and quiet moves
 //     are generated while the last capture is searched, so the first of them are fetched early too (prefetchAhead)
-//   - no legality test for moves that can't be illegal (pins); packed midgame/endgame tables; no hash keys for
-//     quiescence positions
+//   - nothing computed twice or for nobody: no legality test for moves that can't be illegal (pins); one difference
+//     per move in packed midgame/endgame tables, the evaluation itself only where it is read; hash keys only above
+//     the leaves, and the key computed to prefetch a child's table bucket is used again when the move is played;
+//     moves are made without a jump table (bitboards indexed by color and piece type, special moves apart)
 //   - profile-guided optimization (build.ps1) and one exe with several instruction set levels (CPU DISPATCH), in
 //     which bit scans, min/max etc. are really inlined into the AVX2 builds (see the baseline target below)
 //
 //  Measured on an i5-13450HX and NOT used, because no faster or slower: 16-bit slider attack tables + PDEP (210 KB
 //  instead of 840 KB), instruction scheduling for Alder/Raptor Lake, write-intent prefetches (PREFETCHW), branch-free
-//  Zobrist updates for castling/en passant, 64-byte aligned boards, threads pinned to P-cores, history-sorted quiets;
+//  Zobrist updates for castling/en passant, 64-byte aligned boards, threads pinned to P-cores, history-sorted quiets
+//  closer to the leaves, losing captures last in the quiescence search, a small table per thread in the L2 cache
+//  (0.5-2 MB) for the nodes above the quiescence search instead of the shared one (1% faster at best);
 //  in the parallel search: killers shared by all threads, deferring the first move of ALL nodes too, other defer
 //  depths, a probe of the node's own entry before every move (the ancestor check does more), restarting a move at
 //  the root when another thread raised alpha.
@@ -48,17 +61,29 @@
 //  With 16 threads on 6 P-cores + 4 E-cores, Hyper-Threading already hides most memory latency: the prefetching
 //  helps one thread per core most.
 //
+//  TIME CONTROL (1.1; it decides when to stop, never a score): the next iteration only starts if it is expected to
+//  end in time, predicted from the growth of the last iterations of the same parity (alpha-beta alternates between
+//  cheap and very expensive steps); a hard limit of 3x the target ends an iteration that takes far longer than
+//  expected, and the best move it has proven by then is played; no further search with only one legal move or a
+//  mate within the searched depth; UCI option "Move Overhead".
+//
+//  MEMORY AND START-UP: the hash table is allocated when it is first needed (after the GUI has set its size; 1/16 of
+//  the installed memory by default, at most 1 GB), everything else takes ~6 MB. A new game or "Clear Hash" costs
+//  nothing instead of 56 ms: its positions get other hash keys, so entries of earlier games never match
+//  (TT::newGame). The engine is ready ~3 ms after Windows has started the process, and uses no CPU while it waits.
+//
 //  LARGE PAGES ON WINDOWS need a one-time permission, otherwise the engine silently uses normal pages. With 4 KB
 //  pages nearly every hash table probe also misses the TLB (a 1 GB table spans 262144 pages, the TLB holds 2048).
 //    Windows Pro/Enterprise: Win+R -> secpol.msc -> Local Policies -> User Rights Assignment ->
 //      "Lock pages in memory" -> add your user, then sign out and in again.
 //    Windows Home has no secpol.msc: run enable-large-pages.ps1 once in an administrator PowerShell (it sets the
 //      same right through the LSA API; -Remove takes it away again), then sign out and in again.
-//  The start-up line "info string Hash 1024 MB, large pages yes/no" shows whether it worked.
+//  The line "info string Hash 1024 MB, large pages yes/no" (printed when the table is allocated: at the first isready
+//  or go) shows whether it worked.
 //
 //  BUILD  (MSYS2 -> start the "MSYS2 UCRT64" shell, once:  pacman -S mingw-w64-ucrt-x86_64-gcc)
 //
-//    .\build.ps1              (PowerShell) profile-guided build, about 2 minutes, 5-10% faster engine. Needs MSYS2 in
+//    .\build.ps1              (PowerShell) profile-guided build, about a minute, 5-10% faster engine. Needs MSYS2 in
 //                             C:\msys64 (or pass -CompilerBin <folder of g++.exe>); -Verify also runs "verify 7 3 0"
 //    g++ -std=c++20 -O3 -DNDEBUG -static -pthread chessical.cpp -o chessical.exe            plain build
 //
@@ -73,7 +98,7 @@
 //  If the .exe starts but crashes as soon as it creates a thread (old static-winpthread quirk), link like this:
 //    g++ -std=c++20 -O3 -DNDEBUG -static chessical.cpp -o chessical.exe -Wl,-Bstatic,--whole-archive -lwinpthread -Wl,--no-whole-archive
 //
-//  CPU DISPATCH  (printed at start-up and in the UCI "id name", e.g. "Chessical 1.0 [x86-64-v3+pext]")
+//  CPU DISPATCH  (printed at start-up and in the UCI "id name", e.g. "Chessical 1.1 [x86-64-v3+pext]")
 //    x86-64-v3+pext  AVX2/BMI2 + PEXT slider tables   Intel Haswell and newer (e.g. Core i5-13450HX), AMD Zen 3 and newer
 //    x86-64-v3       AVX2/BMI2, no PEXT               AMD Zen 1 / Zen+ / Zen 2: PEXT is microcoded and very slow there
 //    x86-64-v2       SSE4.2 / POPCNT                  Nehalem .. Ivy Bridge, AMD Bulldozer family, Atom/Silvermont
@@ -81,7 +106,7 @@
 //  Override for testing:  chessical.exe --arch=x86-64-v2    or environment variable CHESSICAL_ARCH=x86-64-v2
 //  (an override the CPU cannot run is refused and the auto-detected build is used instead)
 //
-//  UCI extras:  setoption name Threads value N | setoption name Hash value MB
+//  UCI options: Hash (MB), Threads, Move Overhead (ms, default 10), Clear Hash.  Extra commands:
 //    bench [depth] [all]   searches 5 positions (all: the 44 positions of the verify suite), prints nodes and time
 //    perft N
 //    wait                  blocks until the running search has finished (for scripts)
@@ -129,6 +154,7 @@
 #endif
 #ifdef __linux__
 #include <sys/mman.h>
+#include <unistd.h>
 #endif
 
 #ifdef __FILE_NAME__
@@ -267,23 +293,29 @@ using i64 = int64_t;
 namespace Tune
 {
     CHESSICAL_TUNABLE SortQuiets1 = 0;      // quiet moves picked by history at remaining depth 1 (the rest: generation order)
-    CHESSICAL_TUNABLE SortQuiets2 = 0;      // ... at remaining depth >= 2 (measured: sorting costs more time than it saves)
+    CHESSICAL_TUNABLE SortQuiets2 = 100;    // ... at remaining depth >= SortMinDepth (closer to the leaves sorting costs more time than it saves)
     CHESSICAL_TUNABLE DeferDepth = 4;       // parallel search: moves another thread is searching are deferred at remaining >= this (0 = off)
     CHESSICAL_TUNABLE DeferPasses = 1;      // ... and searched at the end: those no longer busy first (0 = in order)
     CHESSICAL_TUNABLE AbortDepth = 4;       // ... leave a subtree when another thread finished an ancestor with remaining >= this (0 = off)
     CHESSICAL_TUNABLE ShareAlpha = 1;       // ... PV nodes share the best score found so far through the hash table (0 = off)
     CHESSICAL_TUNABLE ETCDepth = 4;         // enhanced transposition cutoffs at remaining >= this (0 = off)
     CHESSICAL_TUNABLE TTMinDepth = 1;       // nodes with remaining >= this use the hash table
-    CHESSICAL_TUNABLE BulkLeaf = 1;         // quiet moves of remaining == 1 nodes: count whole pieces at once (see leafQuiets)
     CHESSICAL_TUNABLE EarlyPrefetch = 1;    // prefetch the child of the hash move right after the probe (see evaluateTT)
     CHESSICAL_TUNABLE PrefetchAhead = 2;    // hash buckets of siblings are requested this many moves ahead (1 or 2, see prefetchAhead)
     CHESSICAL_TUNABLE Grandchild = 1;       // ... and at remaining >= 3 the first grandchild of the next sibling
     CHESSICAL_TUNABLE Pregenerate = 1;      // generate killers + quiets while the last capture is searched (see prefetchAhead)
     CHESSICAL_TUNABLE Aspiration = 0;       // aspiration window in cp (0 = off)
     CHESSICAL_TUNABLE HistoryCap = 400;     // history bonus = min(depth^2, cap)
+    CHESSICAL_TUNABLE SortMinDepth = 4;     // quiet moves are picked by history only at remaining >= this
+    CHESSICAL_TUNABLE HistMinDepth = 3;     // history is updated at remaining >= this
+    CHESSICAL_TUNABLE SeeDepth = 4;         // losing captures (SEE < 0) after the quiet moves at remaining >= this (0 = off)
+    // time control (when to stop, never a score; see TimeControl)
+    CHESSICAL_TUNABLE MovesToGo = 40;       // without "movestogo": the target is the time left divided by this (+ increment)
+    CHESSICAL_TUNABLE TimeStart = 200;      // with an increment the next iteration may be expected to end at this % of the target
+    CHESSICAL_TUNABLE TimeHard = 300;       // hard limit in % of the target
 }
 
-static const char* NAME_VERSION = "Chessical 1.0";
+static const char* NAME_VERSION = "Chessical 1.1";
 static const char* AUTHOR = "Chessical authors, based on Leorik by Thomas Jahn";
 
 // ------------------------------------------------------------------------------------------------
@@ -527,7 +559,7 @@ namespace Ev
     inline int checkmate(int ply) { return ply - CheckmateScore; }
     inline int mateDistance(int score) { int plies = CheckmateScore - std::abs(score); return (plies + 1) / 2; }
 
-    static const short PhaseValues[6] = { 0, 155, 305, 405, 1050, 0 };
+    static const short PhaseValues[8] = { 0, 155, 305, 405, 1050, 0, 0, 0 };   // (6 and 7: no piece)
 
     static const short MidgameTables[6 * 64] = {
        100,   100,   100,   100,   100,   100,   100,   100,
@@ -645,11 +677,17 @@ namespace Ev
     static double PhaseTable[Midgame - Endgame + 1];
     // both tables in one int: midgame * 65536 + endgame. One load and one add per piece instead of two; the sums
     // stay far inside 16 bits, so unpacking gives exactly the two separate sums.
-    static int PackedTables[6 * 64];
-    // [piece index][square, white's view]: the most a quiet (non-capture, non-promotion) move of that piece from that
-    // square can raise the midgame or the endgame score of the side that moves it. The phase doesn't change in a
-    // quiet move, so the interpolated score can't rise by more either (+ at most 2 for the truncations).
-    static int MaxQuietGain[6][64];
+    static int PackedTables[8 * 64];               // (rows 6 and 7: no piece, zero)
+    constexpr int PhaseRange = Midgame - Endgame;      // the evaluation is a blend: 4820ths of the midgame and endgame score
+    // [piece index][square, white's view]: the most a quiet move (no capture, no promotion) of that piece from that
+    // square can add to the midgame and the endgame score of the side that moves it. The phase stays the same, so
+    // blended with it this bounds the evaluation after the move
+    static short QuietGainMg[6][64], QuietGainEg[6][64];
+    // the most a plain capture (no promotion, no en passant) can add to the mover's midgame and endgame score, by the
+    // captured piece: pawn on its 2nd-5th / on its 6th-7th rank, knight, bishop, rook, queen (lanes 6 and 7: nothing);
+    // and the phase the captured piece takes off the board. See Board::usefulVictims
+    constexpr int CaptureGroups = 6;
+    alignas(32) static int CaptureGainMg[8], CaptureGainEg[8], CapturePhase[8];
     static void init()
     {
         for (int i = 0; i <= Midgame - Endgame; i++)
@@ -672,32 +710,68 @@ namespace Ev
                     case 4: targets = DiagonalMask[f] | OrthogonalMask[f]; break;
                     default: targets = KingTargets[f]; break;
                 }
-                int best = -100000;
+                int bestMg = -30000, bestEg = -30000;
                 for (; targets; targets = ClearLSB(targets))
                 {
                     int t = LSB(targets);
-                    best = std::max(best, std::max(MidgameTables[pi * 64 + t] - MidgameTables[pi * 64 + f], EndgameTables[pi * 64 + t] - EndgameTables[pi * 64 + f]));
+                    bestMg = std::max(bestMg, MidgameTables[pi * 64 + t] - MidgameTables[pi * 64 + f]);
+                    bestEg = std::max(bestEg, EndgameTables[pi * 64 + t] - EndgameTables[pi * 64 + f]);
                 }
-                MaxQuietGain[pi][f] = best;
+                QuietGainMg[pi][f] = (short)bestMg; QuietGainEg[pi][f] = (short)bestEg;
+            }
+        // every plain capture there is (table squares: row 0 is the mover's 8th rank, the victim sees the same square as t ^ 56)
+        static const int victim[CaptureGroups] = { 0, 0, 1, 2, 3, 4 };
+        for (int k = 0; k < 8; k++) { CaptureGainMg[k] = CaptureGainEg[k] = -30000; CapturePhase[k] = 0; }
+        for (int k = 0; k < CaptureGroups; k++) CapturePhase[k] = PhaseValues[victim[k]];
+        for (int pi = 0; pi < 6; pi++)
+            for (int f = 0; f < 64; f++)
+            {
+                if (pi == 0 && (f < 16 || f >= 56)) continue;   // a pawn on its 7th rank promotes when it captures
+                u64 targets = pi == 0 ? ((f & 7) != 7 ? 1ULL << (f - 7) : 0) | ((f & 7) != 0 ? 1ULL << (f - 9) : 0)
+                            : pi == 1 ? KnightTargets[f] : pi == 5 ? KingTargets[f] : (pi != 3 ? DiagonalMask[f] : 0) | (pi != 2 ? OrthogonalMask[f] : 0);
+                for (; targets; targets = ClearLSB(targets))
+                {
+                    const int t = LSB(targets), v = t ^ 56, row = v >> 3;
+                    for (int k = 0; k < CaptureGroups; k++)
+                    {
+                        if (k < 2 && (row == 0 || row == 7 || (row >= 3) != (k == 0))) continue;
+                        CaptureGainMg[k] = std::max(CaptureGainMg[k], MidgameTables[victim[k] * 64 + v] + MidgameTables[pi * 64 + t] - MidgameTables[pi * 64 + f]);
+                        CaptureGainEg[k] = std::max(CaptureGainEg[k], EndgameTables[victim[k] * 64 + v] + EndgameTables[pi * 64 + t] - EndgameTables[pi * 64 + f]);
+                    }
+                }
             }
     }
     inline int pieceIndex(int piece) { return (piece >> 2) - 1; }
+    //the evaluation: both scores blended by the phase, computed exactly like the C# original - a double product, then
+    //a double sum, truncated. The product has to be rounded on its own: builds for CPUs with FMA would otherwise fuse
+    //both steps into one rounding, which changes the last digit in rare cases (and not in the same places everywhere)
+    inline int blendExact(int mg, int eg, int phaseIndex)
+    {
+        double part = PhaseTable[phaseIndex] * (eg - mg);
+#if defined(__x86_64__) || defined(__i386__)
+        __asm__("" : "+x"(part));
+#else
+        volatile double rounded = part; part = rounded;
+#endif
+        return (int)(mg + part);
+    }
+    inline int victimRow(int piece) { return ((piece >> 2) + 7) & 7; }     // pieceIndex, and 7 for no piece
 }
 
 struct Evaluation
 {
     int packed = 0;          // midgame * 65536 + endgame (white's point of view)
-    short ph = 0, score = 0;
+    int ph = 0;              // game phase: the sum of the PhaseValues of all pieces
 
     inline int mg() const { return (int16_t)(uint16_t)((uint32_t)(packed + 0x8000) >> 16); }
     inline int eg() const { return (int16_t)(uint16_t)(uint32_t)packed; }
 
-    inline void finish()
+    //the evaluation (white's point of view): both scores blended by the phase, computed exactly like the C# original -
+    //and only where it is needed: the nodes above the leaves never look at it
+    inline int value() const
     {
-        int idx = std::clamp((int)ph, Ev::Endgame, Ev::Midgame) - Ev::Endgame;
-        double phase = Ev::PhaseTable[idx];
-        const int m = mg(), e = eg();
-        score = (short)(int)(m + phase * (e - m));
+        const int idx = std::clamp(ph, Ev::Endgame, Ev::Midgame) - Ev::Endgame, m = mg(), e = eg();
+        return Ev::blendExact(m, e, idx);
     }
     inline void addScore(int pieceIndex, int sq) { packed += Ev::PackedTables[(pieceIndex << 6) | sq]; }
     inline void subScore(int pieceIndex, int sq) { packed -= Ev::PackedTables[(pieceIndex << 6) | sq]; }
@@ -715,28 +789,27 @@ struct Evaluation
     }
     inline void update(const Move& m)
     {
-        //the moving piece leaves 'from' and the (maybe promoted) piece arrives at 'to': one combined difference
-        const int mover = m.movingPiece(), arrives = m.newPiece();
-        const int pm = Ev::pieceIndex(mover), pa = Ev::pieceIndex(arrives);
-        if ((mover & P::ColorMask) == P::White)
-            packed += Ev::PackedTables[(pa << 6) | (m.to ^ 56)] - Ev::PackedTables[(pm << 6) | (m.from ^ 56)];
-        else
-            packed -= Ev::PackedTables[(pa << 6) | m.to] - Ev::PackedTables[(pm << 6) | m.from];
-        if (pa != pm) ph += Ev::PhaseValues[pa] - Ev::PhaseValues[pm];
-        if (m.capturedPiece() != P::None) removePiece(m.capturedPiece(), m.to);
-        if (m.flags >= 32)   // en passant, promotion or castling (rare: a well predicted branch instead of a jump table)
+        //the moving piece leaves 'from' and arrives on 'to', the captured one (row 7, zeros, if there is none) is gone:
+        //one difference for the side to move, no branch. Black's tables are white's upside down.
+        const bool white = (m.flags & P::ColorMask) == P::White;
+        const int flip = white ? 56 : 0, to = m.to ^ flip, pm = Ev::pieceIndex(m.movingPiece()) << 6, victim = Ev::victimRow(m.target);
+        const int gain = Ev::PackedTables[pm | to] - Ev::PackedTables[pm | (m.from ^ flip)] + Ev::PackedTables[(victim << 6) | (to ^ 56)];
+        packed += white ? gain : -gain;
+        ph -= Ev::PhaseValues[victim];
+        if (m.flags >= 32) special(m);     // en passant, promotion or castling: rare, so this branch is predicted well
+    }
+    __attribute__((noinline)) void special(const Move& m)
+    {
+        switch (m.flags)
         {
-            switch (m.flags)
-            {
-                case P::EnPassant | P::BlackPawn: removePiece(P::WhitePawn, m.to + 8); break;
-                case P::EnPassant | P::WhitePawn: removePiece(P::BlackPawn, m.to - 8); break;
-                case P::CastleShort | P::Black: removePiece(P::BlackRook, 63); addPiece(P::BlackRook, 61); break;
-                case P::CastleLong | P::Black:  removePiece(P::BlackRook, 56); addPiece(P::BlackRook, 59); break;
-                case P::CastleShort | P::White: removePiece(P::WhiteRook, 7);  addPiece(P::WhiteRook, 5); break;
-                case P::CastleLong | P::White:  removePiece(P::WhiteRook, 0);  addPiece(P::WhiteRook, 3); break;
-            }
+            case P::EnPassant | P::BlackPawn: removePiece(P::WhitePawn, m.to + 8); break;
+            case P::EnPassant | P::WhitePawn: removePiece(P::BlackPawn, m.to - 8); break;
+            case P::CastleShort | P::Black: removePiece(P::BlackRook, 63); addPiece(P::BlackRook, 61); break;
+            case P::CastleLong | P::Black:  removePiece(P::BlackRook, 56); addPiece(P::BlackRook, 59); break;
+            case P::CastleShort | P::White: removePiece(P::WhiteRook, 7);  addPiece(P::WhiteRook, 5); break;
+            case P::CastleLong | P::White:  removePiece(P::WhiteRook, 0);  addPiece(P::WhiteRook, 3); break;
+            default: removePiece(m.movingPiece(), m.to); addPiece(m.newPiece(), m.to); break;      // the pawn that arrived turns into a piece
         }
-        finish();
     }
 };
 
@@ -754,13 +827,15 @@ inline void ttPrefetch(u64 hash);   // defined together with the transposition t
 
 struct Board
 {
-    u64 White = 0, Black = 0, Pawns = 0, Knights = 0, Bishops = 0, Rooks = 0, Queens = 0, Kings = 0;
+    //by name, and as an array: [0] white, [1] black, [2..7] pawns .. kings (piece type >> 2, plus 1)
+    union { u64 BB[8] = {}; struct { u64 White, Black, Pawns, Knights, Bishops, Rooks, Queens, Kings; }; };
     u64 CastleFlags = 0, EnPassant = 0;
     int SideToMove = WHITE;
     Evaluation Eval;
+    bool Safe = false;          // the side to move is certainly not in check (the last move certainly gave none)
     u64 ZobristHash = 0;
 
-    inline int signedScore() const { return SideToMove * Eval.score; }
+    inline int signedScore() const { return SideToMove * Eval.value(); }
 
     bool canWhiteCastleLong()  const { return (CastleFlags & WhiteQueensideRookBit) && !((Black | White) & 0x000000000000000EULL); }
     bool canWhiteCastleShort() const { return (CastleFlags & WhiteKingsideRookBit)  && !((Black | White) & 0x0000000000000060ULL); }
@@ -790,7 +865,6 @@ struct Board
     {
         Eval = Evaluation();
         for (u64 bits = Black | White; bits; bits = ClearLSB(bits)) { int sq = LSB(bits); Eval.addPiece(getPiece(sq), sq); }
-        Eval.finish();
     }
 
     void updateHash()
@@ -802,10 +876,9 @@ struct Board
 
     inline void copyBitboards(const Board& from, u64 mask)
     {
-        u64 keep = mask ? ~mask : ~0ULL;
+        const u64 keep = ~mask;
         White = from.White & keep; Black = from.Black & keep; Pawns = from.Pawns & keep; Knights = from.Knights & keep;
         Bishops = from.Bishops & keep; Rooks = from.Rooks & keep; Queens = from.Queens & keep; Kings = from.Kings & keep;
-        CastleFlags = from.CastleFlags & keep;
     }
 
     inline bool isAttackedByWhite(int sq) const
@@ -845,6 +918,20 @@ struct Board
     inline bool isChecked(int color) const
     {
         return color == WHITE ? isAttackedByBlack(LSB(Kings & White)) : isAttackedByWhite(LSB(Kings & Black));
+    }
+
+    // In check: the squares a piece other than the king must move to: that of the checking piece or one between it and
+    // the king. With two checking pieces there is none - only the king can move. (En passant is always tested instead.)
+    inline u64 evasionTargets() const
+    {
+        const bool white = SideToMove == WHITE;
+        const u64 own = white ? White : Black, enemy = white ? Black : White, occ = White | Black, king = Kings & own;
+        const int k = LSB(king);
+        const u64 pawns = white ? ((king & 0xFEFEFEFEFEFEFEFEULL) << 7) | ((king & 0x7F7F7F7F7F7F7F7FULL) << 9)
+                                : ((king & 0xFEFEFEFEFEFEFEFEULL) >> 9) | ((king & 0x7F7F7F7F7F7F7F7FULL) >> 7);
+        const u64 checkers = enemy & ((pawns & Pawns) | (KnightTargets[k] & Knights) |
+                                      (GetBishopTargets(occ, k) & (Bishops | Queens)) | (GetRookTargets(occ, k) & (Rooks | Queens)));
+        return checkers & (checkers - 1) ? 0 : checkers | Between[k][LSB(checkers)];
     }
 
     // The squares of the side to move whose moves need the 'own king left in check?' test when that side is NOT in
@@ -895,63 +982,130 @@ struct Board
         ci.checkSquares[P::King >> 2] = 0;
         ci.checkSquares[0] = ci.checkSquares[7] = ~0ULL;
     }
-    // True if 'm' certainly is a legal move that does not give check: a plain move (no promotion, en passant or
-    // castling) of a piece that needs no legality test (see legalityTestMask), can't uncover a check and doesn't
-    // land on a checking square. Why the current occupancy is good enough for the slider squares: if the moving
-    // piece stood on the line between its target and the king, that line was blocked anyway (else the king of the
-    // side NOT to move would be in check).
-    static inline bool isQuietLeafMove(const Move& m, u64 testMask, const CheckInfo& ci)
+    // True if 'm' certainly doesn't give check: a plain move (no promotion, en passant or castling) of a piece that
+    // can't uncover a check and doesn't land on a checking square. Why the current occupancy is good enough for the
+    // slider squares: if the moving piece stood on the line between its target and the king, that line was blocked
+    // anyway (else the king of the side NOT to move would be in check).
+    static inline bool givesNoCheck(const Move& m, const CheckInfo& ci)
     {
-        return m.flags < 32 && !(((testMask | ci.discovered) >> m.from) & 1) && !((ci.checkSquares[(m.flags & P::TypeMask) >> 2] >> m.to) & 1);
+        return m.flags < 32 && !((ci.discovered >> m.from) & 1) && !((ci.checkSquares[(m.flags & P::TypeMask) >> 2] >> m.to) & 1);
     }
 
-    inline void playBlack(const Board& from, const Move& move)
+    // ---- moves that can't matter at a leaf (a quiescence node, or the parent of quiescence nodes, not in check).
+    // After a plain move that gives no check the opponent can stand pat, so the move scores at most the evaluation it
+    // leads to (seen from the side that moves). If that is <= alpha the move changes nothing: it needn't be played, nor
+    // tested for legality, nor even generated. That comparison is what most of the time at the leaves goes into, so it
+    // uses integers: with idx = the phase index (see Evaluation::finish) and mg / eg the side to move's scores,
+    //     4820 * evaluation = idx * mg + (4820 - idx) * eg,  compared with 4820 * alpha (see setAlpha)
+    // The evaluation itself is a truncated double (as in the C# original). Its rounding can only go to the other side of
+    // alpha if the exact value lies precisely on the limit - then, and only then, the double formula decides.
+    struct LeafView
     {
-        u64 bbTo = 1ULL << move.to, bbFrom = 1ULL << move.from;
-        copyBitboards(from, from.White & bbTo);
-        EnPassant = 0;
-        SideToMove = WHITE;
-        Black ^= bbFrom | bbTo;
-        switch (move.flags & ~P::ColorMask)
+        int packed, ph, flip, idx, limit, alpha;
+        LeafView(const Board& b, int a)
+            : packed(b.SideToMove * b.Eval.packed), ph(b.Eval.ph), flip(b.SideToMove == WHITE ? 56 : 0), idx(phaseIndex(ph)) { setAlpha(a); }
+        inline void setAlpha(int a) { alpha = a; limit = Ev::PhaseRange * (a >= 0 ? a + 1 : a); }   // smallest value (x 4820) that counts as > alpha, up to rounding
+        static inline int mgOf(int p) { return (int16_t)(uint16_t)((uint32_t)(p + 0x8000) >> 16); }
+        static inline int egOf(int p) { return (int16_t)(uint16_t)(uint32_t)p; }
+        static inline int phaseIndex(int ph) { return std::clamp(ph, Ev::Endgame, Ev::Midgame) - Ev::Endgame; }
+        static inline int blend(int i, int mg, int eg) { return Ev::PhaseRange * eg + i * (mg - eg); }   // = i * mg + (4820 - i) * eg
+        inline bool atMostAlpha(int p, int i) const
         {
-            case P::Pawn: Pawns ^= bbFrom | bbTo; EnPassant = (bbTo << 8) & (bbFrom >> 8); break;
-            case P::QueenPromotion:  Pawns &= ~bbFrom; Queens  |= bbTo; break;
-            case P::RookPromotion:   Pawns &= ~bbFrom; Rooks   |= bbTo; break;
-            case P::BishopPromotion: Pawns &= ~bbFrom; Bishops |= bbTo; break;
-            case P::KnightPromotion: Pawns &= ~bbFrom; Knights |= bbTo; break;
-            case P::EnPassant: Pawns ^= bbFrom | bbTo | (bbTo << 8); White &= ~(bbTo << 8); break;
-            case P::Knight: Knights ^= bbFrom | bbTo; break;
-            case P::Bishop: Bishops ^= bbFrom | bbTo; break;
-            case P::Rook: Rooks ^= bbFrom | bbTo; CastleFlags &= ~bbFrom; break;
-            case P::Queen: Queens ^= bbFrom | bbTo; break;
-            case P::King: Kings ^= bbFrom | bbTo; CastleFlags &= ~BlackCastlingBits; break;
-            case P::CastleShort: Kings ^= bbFrom | bbTo; CastleFlags &= ~BlackCastlingBits; Rooks ^= 0xA000000000000000ULL; Black ^= 0xA000000000000000ULL; break;
-            case P::CastleLong:  Kings ^= bbFrom | bbTo; CastleFlags &= ~BlackCastlingBits; Rooks ^= 0x0900000000000000ULL; Black ^= 0x0900000000000000ULL; break;
+            const int mg = mgOf(p), eg = egOf(p), s = blend(i, mg, eg);
+            if (__builtin_expect(s != limit, 1)) return s < limit;
+            return Ev::blendExact(mg, eg, i) <= alpha;
         }
+        // a plain capture of the piece m.target
+        inline bool captureAtMostAlpha(const Move& m) const
+        {
+            const int pm = Ev::pieceIndex(m.flags & P::PieceMask) << 6, pv = Ev::pieceIndex(m.target) << 6, to = m.to ^ flip;
+            const int p = packed + Ev::PackedTables[pm | to] - Ev::PackedTables[pm | (m.from ^ flip)] + Ev::PackedTables[pv | (to ^ 56)];
+            return atMostAlpha(p, phaseIndex(ph - Ev::PhaseValues[pv >> 6]));
+        }
+        // a plain quiet move (the phase stays the same)
+        inline bool quietAtMostAlpha(const Move& m) const
+        {
+            const int pm = Ev::pieceIndex(m.flags & P::PieceMask) << 6;
+            return atMostAlpha(packed + Ev::PackedTables[pm | (m.to ^ flip)] - Ev::PackedTables[pm | (m.from ^ flip)], idx);
+        }
+        // every plain quiet move that adds at most gainMg and gainEg
+        inline bool quietGainAtMostAlpha(int gainMg, int gainEg) const { return blend(idx, mgOf(packed) + gainMg, egOf(packed) + gainEg) < limit; }
+    };
+
+    // The enemy pieces whose capture could matter for the side to move, plus every piece whose capture might give check.
+    // One bound per kind of victim: the most a plain capture of it can add (Ev::CaptureGainMg / Eg), blended with the
+    // phase it leaves. When the side to move is far behind - half of all quiescence nodes are 400 or more below alpha -
+    // most victims, often all of them, drop out before a single capture is generated.
+    // idxOf[piece index]: the phase index after capturing that piece
+    static inline u64 usefulVictims(const Board& b, const LeafView& v, const CheckInfo& ci, int (&idxOf)[6])
+    {
+        const bool white = b.SideToMove == WHITE;
+        const u64 enemy = white ? b.Black : b.White;
+        const int mg = LeafView::mgOf(v.packed), eg = LeafView::egOf(v.packed);
+        const u64 advanced = white ? 0x0000000000FFFF00ULL : 0x00FFFF0000000000ULL;     // the enemy's 6th and 7th rank
+        u64 t = 0;
+#ifdef __AVX2__
+        const __m256i end = _mm256_set1_epi32(Ev::Endgame);
+        const __m256i phase = _mm256_sub_epi32(_mm256_set1_epi32(v.ph), _mm256_load_si256((const __m256i*)Ev::CapturePhase));
+        const __m256i i8 = _mm256_sub_epi32(_mm256_min_epi32(_mm256_max_epi32(phase, end), _mm256_set1_epi32(Ev::Midgame)), end);
+        const __m256i e8 = _mm256_add_epi32(_mm256_set1_epi32(eg), _mm256_load_si256((const __m256i*)Ev::CaptureGainEg));
+        const __m256i m8 = _mm256_add_epi32(_mm256_set1_epi32(mg), _mm256_load_si256((const __m256i*)Ev::CaptureGainMg));
+        const __m256i s8 = _mm256_add_epi32(_mm256_mullo_epi32(e8, _mm256_set1_epi32(Ev::PhaseRange)), _mm256_mullo_epi32(i8, _mm256_sub_epi32(m8, e8)));
+        const __m256i useful = _mm256_cmpgt_epi32(s8, _mm256_set1_epi32(v.limit - 1));           // s >= limit
+        alignas(32) int lanes[8];
+        _mm256_store_si256((__m256i*)lanes, i8);
+        idxOf[0] = lanes[1]; idxOf[1] = lanes[2]; idxOf[2] = lanes[3]; idxOf[3] = lanes[4]; idxOf[4] = lanes[5];
+        const int m = _mm256_movemask_ps(_mm256_castsi256_ps(useful));
+        t = b.Pawns & (((0 - (u64)(m & 1)) & ~advanced) | ((0 - (u64)((m >> 1) & 1)) & advanced));
+        //lanes 2..5 (knight .. queen) as 64-bit masks over the four bitboards
+        const __m256i four = _mm256_and_si256(_mm256_cvtepi32_epi64(_mm256_castsi256_si128(_mm256_permute4x64_epi64(useful, 0b1001))),
+                                              _mm256_loadu_si256((const __m256i*)&b.BB[3]));
+        const __m128i two = _mm_or_si128(_mm256_castsi256_si128(four), _mm256_extracti128_si256(four, 1));
+        t |= (u64)_mm_cvtsi128_si64(_mm_or_si128(two, _mm_unpackhi_epi64(two, two)));
+#else
+        const u64 kind[Ev::CaptureGroups] = { b.Pawns & ~advanced, b.Pawns & advanced, b.Knights, b.Bishops, b.Rooks, b.Queens };
+        for (int k = 0; k < Ev::CaptureGroups; k++)
+        {
+            const int i = LeafView::phaseIndex(v.ph - Ev::CapturePhase[k]);
+            idxOf[k == 0 ? 0 : k - 1] = i;
+            const int s = LeafView::blend(i, mg + Ev::CaptureGainMg[k], eg + Ev::CaptureGainEg[k]);
+            t |= s >= v.limit ? kind[k] : 0;
+        }
+#endif
+        t |= ci.checkSquares[P::Pawn >> 2] | ci.checkSquares[P::Knight >> 2] | ci.checkSquares[P::Bishop >> 2] | ci.checkSquares[P::Rook >> 2];
+        return enemy & (ci.discovered ? ~0ULL : t);
     }
 
-    inline void playWhite(const Board& from, const Move& move)
+    //Plays a move of 'from' into this board (without the hash key). A jump table over the kinds of moves would cost a
+    //mispredicted branch every few moves, so the ordinary ones - pawn moves, captures, any piece - need none: the
+    //bitboards are indexed by color and piece type. Castling rights: a move from or to a corner loses that right (only
+    //the rook that has it can stand there, or an enemy takes it), a king move both.
+    inline void playMove(const Board& from, const Move& move)
     {
-        u64 bbTo = 1ULL << move.to, bbFrom = 1ULL << move.from;
-        copyBitboards(from, from.Black & bbTo);
-        EnPassant = 0;
-        SideToMove = BLACK;
-        White ^= bbFrom | bbTo;
+        const bool white = from.SideToMove == WHITE;
+        const int type = move.flags & P::TypeMask;
+        const u64 bbTo = 1ULL << move.to, bbFrom = 1ULL << move.from, both = bbFrom | bbTo;
+        copyBitboards(from, (white ? from.Black : from.White) & bbTo);      // a captured piece disappears
+        BB[white ? 0 : 1] ^= both;
+        BB[(type >> 2) + 1] ^= both;
+        CastleFlags = from.CastleFlags & ~both & ~(type == P::King ? (white ? WhiteCastlingBits : BlackCastlingBits) : 0);
+        EnPassant = type == P::Pawn ? (white ? (bbTo >> 8) & (bbFrom << 8) : (bbTo << 8) & (bbFrom >> 8)) : 0;   // a double push
+        SideToMove = -from.SideToMove;
+        Safe = false;
+        if (move.flags >= 32) playSpecial(move, white, bbTo);
+    }
+    //the rest of a promotion, en passant capture or castling (the mover has already arrived, as a pawn or king)
+    __attribute__((noinline)) void playSpecial(const Move& move, bool white, u64 bbTo)
+    {
         switch (move.flags & ~P::ColorMask)
         {
-            case P::Pawn: Pawns ^= bbFrom | bbTo; EnPassant = (bbTo >> 8) & (bbFrom << 8); break;
-            case P::QueenPromotion:  Pawns &= ~bbFrom; Queens  |= bbTo; break;
-            case P::RookPromotion:   Pawns &= ~bbFrom; Rooks   |= bbTo; break;
-            case P::BishopPromotion: Pawns &= ~bbFrom; Bishops |= bbTo; break;
-            case P::KnightPromotion: Pawns &= ~bbFrom; Knights |= bbTo; break;
-            case P::EnPassant: Pawns ^= bbFrom | bbTo | (bbTo >> 8); Black &= ~(bbTo >> 8); break;
-            case P::Knight: Knights ^= bbFrom | bbTo; break;
-            case P::Bishop: Bishops ^= bbFrom | bbTo; break;
-            case P::Rook: Rooks ^= bbFrom | bbTo; CastleFlags &= ~bbFrom; break;
-            case P::Queen: Queens ^= bbFrom | bbTo; break;
-            case P::King: Kings ^= bbFrom | bbTo; CastleFlags &= ~WhiteCastlingBits; break;
-            case P::CastleShort: Kings ^= bbFrom | bbTo; CastleFlags &= ~WhiteCastlingBits; Rooks ^= 0x00000000000000A0ULL; White ^= 0x00000000000000A0ULL; break;
-            case P::CastleLong:  Kings ^= bbFrom | bbTo; CastleFlags &= ~WhiteCastlingBits; Rooks ^= 0x0000000000000009ULL; White ^= 0x0000000000000009ULL; break;
+            case P::QueenPromotion:  Pawns ^= bbTo; Queens  |= bbTo; break;
+            case P::RookPromotion:   Pawns ^= bbTo; Rooks   |= bbTo; break;
+            case P::BishopPromotion: Pawns ^= bbTo; Bishops |= bbTo; break;
+            case P::KnightPromotion: Pawns ^= bbTo; Knights |= bbTo; break;
+            case P::EnPassant: { const u64 x = white ? bbTo >> 8 : bbTo << 8; Pawns ^= x; BB[white ? 1 : 0] ^= x; break; }
+            case P::CastleShort: { const u64 x = white ? 0x00000000000000A0ULL : 0xA000000000000000ULL; Rooks ^= x; BB[white ? 0 : 1] ^= x; break; }
+            case P::CastleLong:  { const u64 x = white ? 0x0000000000000009ULL : 0x0900000000000000ULL; Rooks ^= x; BB[white ? 0 : 1] ^= x; break; }
         }
     }
 
@@ -1027,39 +1181,25 @@ struct Board
     //the search version: 'test' = false skips the legality test for moves that are known to be legal (see
     //legalityTestMask); with 'prefetch' the hash is computed first and its TT bucket is requested from memory right
     //away, so the load overlaps with the legality test and the eval update
-    inline bool playSearch(const Board& from, const Move& move, bool test, bool prefetch)
+    inline bool playSearch(const Board& from, const Move& move, bool test, bool prefetch, u64 known = 0)
     {
-        if (from.SideToMove == WHITE)
-        {
-            playWhite(from, move);
-            if (prefetch) { updateHash(from, move); ttPrefetch(ZobristHash); }
-            if (test && isAttackedByBlack(LSB(Kings & White))) return false;
-        }
-        else
-        {
-            playBlack(from, move);
-            if (prefetch) { updateHash(from, move); ttPrefetch(ZobristHash); }
-            if (test && isAttackedByWhite(LSB(Kings & Black))) return false;
-        }
+        playMove(from, move);
+        //'known': the hash was already computed to prefetch its table bucket (Searcher::prefetchAhead)
+        if (known) ZobristHash = known;
+        else if (prefetch) { updateHash(from, move); ttPrefetch(ZobristHash); }
+        if (test && isChecked(from.SideToMove)) return false;
         Eval = from.Eval; Eval.update(move);
-        if (!prefetch) updateHash(from, move);
+        if (!prefetch && !known) updateHash(from, move);
         return true;
     }
 
     //quiescence search version: no hash
     inline bool playQuiet(const Board& from, const Move& move, bool test)
     {
-        if (from.SideToMove == WHITE) { playWhite(from, move); if (test && isAttackedByBlack(LSB(Kings & White))) return false; }
-        else                          { playBlack(from, move); if (test && isAttackedByWhite(LSB(Kings & Black))) return false; }
+        playMove(from, move);
+        if (test && isChecked(from.SideToMove)) return false;
         Eval = from.Eval; Eval.update(move);
         return true;
-    }
-    //a legal move whose evaluation was already computed
-    inline void playLegal(const Board& from, const Move& move, const Evaluation& eval, bool hash)
-    {
-        if (from.SideToMove == WHITE) playWhite(from, move); else playBlack(from, move);
-        Eval = eval;
-        if (hash) updateHash(from, move);
     }
     inline bool playWithoutHash(const Board& from, const Move& move) { return playQuiet(from, move, true); }
 };
@@ -1105,27 +1245,30 @@ struct MoveGen
 
     inline int collect(const Move& pv) { int old = next; if (!pv.isNull()) add(pv); return old; }
     inline int collectAll(const Board& b) { int old = next; collectCaptures(b); collectQuiets(b); return old; }
-    inline int collectCaptures(const Board& b) { int old = next; if (b.SideToMove == WHITE) whiteCaptures(b); else blackCaptures(b); return old; }
-    inline int collectQuiets(const Board& b) { int old = next; if (b.SideToMove == WHITE) whiteQuiets(b); else blackQuiets(b); return old; }
+    //'targets': only captures there (promotions and en passant always); 'kingTargets': the same for the king
+    inline int collectCaptures(const Board& b, u64 targets = ~0ULL, u64 kingTargets = ~0ULL) { int old = next; if (b.SideToMove == WHITE) whiteCaptures(b, targets, kingTargets); else blackCaptures(b, targets, kingTargets); return old; }
+    //'targets': only quiet moves there, except those of the king
+    inline int collectQuiets(const Board& b, u64 targets = ~0ULL) { int old = next; if (b.SideToMove == WHITE) whiteQuiets(b, targets); else blackQuiets(b, targets); return old; }
 
-    void blackCaptures(const Board& b)
+    // captures of the enemy pieces in 'targets' (promotions and en passant always)
+    void blackCaptures(const Board& b, u64 victims, u64 kingVictims)
     {
         const Victims v(b, P::White);
-        const u64 occ = b.Black | b.White, enemy = b.White, ep = b.EnPassant;
+        const u64 occ = b.Black | b.White, all = b.White, enemy = all & victims, ep = b.EnPassant;
         const u64 knights = b.Knights & b.Black, bishops = b.Bishops & b.Black, rooks = b.Rooks & b.Black, queens = b.Queens & b.Black, pawns = b.Pawns & b.Black;
         int sq = LSB(b.Kings & b.Black);
-        addAllCaptures(P::BlackKing, sq, KingTargets[sq] & enemy, v);
+        addAllCaptures(P::BlackKing, sq, KingTargets[sq] & all & kingVictims, v);
         for (u64 x = knights; x; x = ClearLSB(x)) { sq = LSB(x); addAllCaptures(P::BlackKnight, sq, KnightTargets[sq] & enemy, v); }
         for (u64 x = bishops; x; x = ClearLSB(x)) { sq = LSB(x); addAllCaptures(P::BlackBishop, sq, GetBishopTargets(occ, sq) & enemy, v); }
         for (u64 x = rooks; x; x = ClearLSB(x)) { sq = LSB(x); addAllCaptures(P::BlackRook, sq, GetRookTargets(occ, sq) & enemy, v); }
         for (u64 x = queens; x; x = ClearLSB(x)) { sq = LSB(x); addAllCaptures(P::BlackQueen, sq, GetQueenTargets(occ, sq) & enemy, v); }
 
         u64 t;
-        u64 capL = ((pawns & 0xFEFEFEFEFEFEFEFEULL) >> 9) & enemy;
-        for (t = capL & 0xFFFFFFFFFFFFFF00ULL; t; t = ClearLSB(t)) pawnCapture(P::BlackPawn, t, +9, v);
+        u64 capL = ((pawns & 0xFEFEFEFEFEFEFEFEULL) >> 9) & all;
+        for (t = capL & victims & 0xFFFFFFFFFFFFFF00ULL; t; t = ClearLSB(t)) pawnCapture(P::BlackPawn, t, +9, v);
         for (t = capL & 0x00000000000000FFULL; t; t = ClearLSB(t)) pawnCapturePromotions(P::BlackPawn, t, +9, v);
-        u64 capR = ((pawns & 0x7F7F7F7F7F7F7F7FULL) >> 7) & enemy;
-        for (t = capR & 0xFFFFFFFFFFFFFF00ULL; t; t = ClearLSB(t)) pawnCapture(P::BlackPawn, t, +7, v);
+        u64 capR = ((pawns & 0x7F7F7F7F7F7F7F7FULL) >> 7) & all;
+        for (t = capR & victims & 0xFFFFFFFFFFFFFF00ULL; t; t = ClearLSB(t)) pawnCapture(P::BlackPawn, t, +7, v);
         for (t = capR & 0x00000000000000FFULL; t; t = ClearLSB(t)) pawnCapturePromotions(P::BlackPawn, t, +7, v);
         capL = ((pawns & 0x00000000FE000000ULL) >> 9) & ep;
         if (capL) pawnMove(P::BlackPawn | P::EnPassant, capL, +9);
@@ -1133,45 +1276,45 @@ struct MoveGen
         if (capR) pawnMove(P::BlackPawn | P::EnPassant, capR, +7);
     }
 
-    void blackQuiets(const Board& b)
+    void blackQuiets(const Board& b, u64 targets)
     {
-        u64 occ = b.Black | b.White;
+        const u64 occ = b.Black | b.White, empty = ~occ & targets;
         int sq = LSB(b.Kings & b.Black);
         addAll(P::BlackKing, sq, KingTargets[sq] & ~occ);
-        for (u64 x = b.Knights & b.Black; x; x = ClearLSB(x)) { sq = LSB(x); addAll(P::BlackKnight, sq, KnightTargets[sq] & ~occ); }
-        for (u64 x = b.Bishops & b.Black; x; x = ClearLSB(x)) { sq = LSB(x); addAll(P::BlackBishop, sq, GetBishopTargets(occ, sq) & ~occ); }
-        for (u64 x = b.Rooks & b.Black; x; x = ClearLSB(x)) { sq = LSB(x); addAll(P::BlackRook, sq, GetRookTargets(occ, sq) & ~occ); }
-        for (u64 x = b.Queens & b.Black; x; x = ClearLSB(x)) { sq = LSB(x); addAll(P::BlackQueen, sq, GetQueenTargets(occ, sq) & ~occ); }
+        for (u64 x = b.Knights & b.Black; x; x = ClearLSB(x)) { sq = LSB(x); addAll(P::BlackKnight, sq, KnightTargets[sq] & empty); }
+        for (u64 x = b.Bishops & b.Black; x; x = ClearLSB(x)) { sq = LSB(x); addAll(P::BlackBishop, sq, GetBishopTargets(occ, sq) & empty); }
+        for (u64 x = b.Rooks & b.Black; x; x = ClearLSB(x)) { sq = LSB(x); addAll(P::BlackRook, sq, GetRookTargets(occ, sq) & empty); }
+        for (u64 x = b.Queens & b.Black; x; x = ClearLSB(x)) { sq = LSB(x); addAll(P::BlackQueen, sq, GetQueenTargets(occ, sq) & empty); }
 
         u64 t, pawns = b.Pawns & b.Black;
         u64 one = (pawns >> 8) & ~occ;
-        for (t = one & 0xFFFFFFFFFFFFFF00ULL; t; t = ClearLSB(t)) pawnMove(P::BlackPawn, t, +8);
-        for (t = one & 0x00000000000000FFULL; t; t = ClearLSB(t)) pawnPromotions(P::BlackPawn, t, +8);
+        for (t = one & targets & 0xFFFFFFFFFFFFFF00ULL; t; t = ClearLSB(t)) pawnMove(P::BlackPawn, t, +8);
+        for (t = one & targets & 0x00000000000000FFULL; t; t = ClearLSB(t)) pawnPromotions(P::BlackPawn, t, +8);
         u64 two = (one >> 8) & ~occ;
-        for (t = two & 0x000000FF00000000ULL; t; t = ClearLSB(t)) pawnMove(P::BlackPawn, t, +16);
+        for (t = two & targets & 0x000000FF00000000ULL; t; t = ClearLSB(t)) pawnMove(P::BlackPawn, t, +16);
 
         if (b.canBlackCastleLong() && !b.isAttackedByWhite(60) && !b.isAttackedByWhite(59)) add(BlackCastlingLong);
         if (b.canBlackCastleShort() && !b.isAttackedByWhite(60) && !b.isAttackedByWhite(61)) add(BlackCastlingShort);
     }
 
-    void whiteCaptures(const Board& b)
+    void whiteCaptures(const Board& b, u64 victims, u64 kingVictims)
     {
         const Victims v(b, P::Black);
-        const u64 occ = b.Black | b.White, enemy = b.Black, ep = b.EnPassant;
+        const u64 occ = b.Black | b.White, all = b.Black, enemy = all & victims, ep = b.EnPassant;
         const u64 knights = b.Knights & b.White, bishops = b.Bishops & b.White, rooks = b.Rooks & b.White, queens = b.Queens & b.White, pawns = b.Pawns & b.White;
         int sq = LSB(b.Kings & b.White);
-        addAllCaptures(P::WhiteKing, sq, KingTargets[sq] & enemy, v);
+        addAllCaptures(P::WhiteKing, sq, KingTargets[sq] & all & kingVictims, v);
         for (u64 x = knights; x; x = ClearLSB(x)) { sq = LSB(x); addAllCaptures(P::WhiteKnight, sq, KnightTargets[sq] & enemy, v); }
         for (u64 x = bishops; x; x = ClearLSB(x)) { sq = LSB(x); addAllCaptures(P::WhiteBishop, sq, GetBishopTargets(occ, sq) & enemy, v); }
         for (u64 x = rooks; x; x = ClearLSB(x)) { sq = LSB(x); addAllCaptures(P::WhiteRook, sq, GetRookTargets(occ, sq) & enemy, v); }
         for (u64 x = queens; x; x = ClearLSB(x)) { sq = LSB(x); addAllCaptures(P::WhiteQueen, sq, GetQueenTargets(occ, sq) & enemy, v); }
 
         u64 t;
-        u64 capL = ((pawns & 0xFEFEFEFEFEFEFEFEULL) << 7) & enemy;
-        for (t = capL & 0x00FFFFFFFFFFFFFFULL; t; t = ClearLSB(t)) pawnCapture(P::WhitePawn, t, -7, v);
+        u64 capL = ((pawns & 0xFEFEFEFEFEFEFEFEULL) << 7) & all;
+        for (t = capL & victims & 0x00FFFFFFFFFFFFFFULL; t; t = ClearLSB(t)) pawnCapture(P::WhitePawn, t, -7, v);
         for (t = capL & 0xFF00000000000000ULL; t; t = ClearLSB(t)) pawnCapturePromotions(P::WhitePawn, t, -7, v);
-        u64 capR = ((pawns & 0x7F7F7F7F7F7F7F7FULL) << 9) & enemy;
-        for (t = capR & 0x00FFFFFFFFFFFFFFULL; t; t = ClearLSB(t)) pawnCapture(P::WhitePawn, t, -9, v);
+        u64 capR = ((pawns & 0x7F7F7F7F7F7F7F7FULL) << 9) & all;
+        for (t = capR & victims & 0x00FFFFFFFFFFFFFFULL; t; t = ClearLSB(t)) pawnCapture(P::WhitePawn, t, -9, v);
         for (t = capR & 0xFF00000000000000ULL; t; t = ClearLSB(t)) pawnCapturePromotions(P::WhitePawn, t, -9, v);
         capL = ((pawns & 0x000000FE00000000ULL) << 7) & ep;
         if (capL) pawnMove(P::WhitePawn | P::EnPassant, capL, -7);
@@ -1179,22 +1322,22 @@ struct MoveGen
         if (capR) pawnMove(P::WhitePawn | P::EnPassant, capR, -9);
     }
 
-    void whiteQuiets(const Board& b)
+    void whiteQuiets(const Board& b, u64 targets)
     {
-        u64 occ = b.Black | b.White;
+        const u64 occ = b.Black | b.White, empty = ~occ & targets;
         int sq = LSB(b.Kings & b.White);
         addAll(P::WhiteKing, sq, KingTargets[sq] & ~occ);
-        for (u64 x = b.Knights & b.White; x; x = ClearLSB(x)) { sq = LSB(x); addAll(P::WhiteKnight, sq, KnightTargets[sq] & ~occ); }
-        for (u64 x = b.Bishops & b.White; x; x = ClearLSB(x)) { sq = LSB(x); addAll(P::WhiteBishop, sq, GetBishopTargets(occ, sq) & ~occ); }
-        for (u64 x = b.Rooks & b.White; x; x = ClearLSB(x)) { sq = LSB(x); addAll(P::WhiteRook, sq, GetRookTargets(occ, sq) & ~occ); }
-        for (u64 x = b.Queens & b.White; x; x = ClearLSB(x)) { sq = LSB(x); addAll(P::WhiteQueen, sq, GetQueenTargets(occ, sq) & ~occ); }
+        for (u64 x = b.Knights & b.White; x; x = ClearLSB(x)) { sq = LSB(x); addAll(P::WhiteKnight, sq, KnightTargets[sq] & empty); }
+        for (u64 x = b.Bishops & b.White; x; x = ClearLSB(x)) { sq = LSB(x); addAll(P::WhiteBishop, sq, GetBishopTargets(occ, sq) & empty); }
+        for (u64 x = b.Rooks & b.White; x; x = ClearLSB(x)) { sq = LSB(x); addAll(P::WhiteRook, sq, GetRookTargets(occ, sq) & empty); }
+        for (u64 x = b.Queens & b.White; x; x = ClearLSB(x)) { sq = LSB(x); addAll(P::WhiteQueen, sq, GetQueenTargets(occ, sq) & empty); }
 
         u64 t, pawns = b.Pawns & b.White;
         u64 one = (pawns << 8) & ~occ;
-        for (t = one & 0x00FFFFFFFFFFFFFFULL; t; t = ClearLSB(t)) pawnMove(P::WhitePawn, t, -8);
-        for (t = one & 0xFF00000000000000ULL; t; t = ClearLSB(t)) pawnPromotions(P::WhitePawn, t, -8);
+        for (t = one & targets & 0x00FFFFFFFFFFFFFFULL; t; t = ClearLSB(t)) pawnMove(P::WhitePawn, t, -8);
+        for (t = one & targets & 0xFF00000000000000ULL; t; t = ClearLSB(t)) pawnPromotions(P::WhitePawn, t, -8);
         u64 two = (one << 8) & ~occ;
-        for (t = two & 0x00000000FF000000ULL; t; t = ClearLSB(t)) pawnMove(P::WhitePawn, t, -16);
+        for (t = two & targets & 0x00000000FF000000ULL; t; t = ClearLSB(t)) pawnMove(P::WhitePawn, t, -16);
 
         if (b.canWhiteCastleLong() && !b.isAttackedByBlack(4) && !b.isAttackedByBlack(3)) add(WhiteCastlingLong);
         if (b.canWhiteCastleShort() && !b.isAttackedByBlack(4) && !b.isAttackedByBlack(5)) add(WhiteCastlingShort);
@@ -1246,6 +1389,21 @@ struct MoveGen
                 default: return false;
             }
         }
+    }
+
+    //Is 'm', a move of some position, also one of this position (it may leave the own king in check)? Moves from the
+    //hash table are tested before they are played: two positions can have the same 64-bit key - about once in 10^12
+    //lookups, hours of searching with many threads - and a move that doesn't belong here would wreck the board. The
+    //way each piece moves needs no test, only what stands on the squares.
+    static inline bool fits(const Board& b, const Move& m)
+    {
+        const bool white = b.SideToMove == WHITE;
+        if ((m.flags & P::ColorMask) != (white ? P::White : P::Black)) return false;
+        if (m.flags >= P::CastleShort) return isPlayableQuiet(b, m);
+        const u64 own = white ? b.White : b.Black;
+        if (!(((own & b.BB[((m.flags & P::TypeMask) >> 2) + 1]) >> m.from) & 1)) return false;
+        if (m.isEnPassant()) return b.EnPassant == 1ULL << m.to;
+        return b.getPiece(m.to) == m.target && !(Between[m.from][m.to] & (b.White | b.Black));
     }
 
     inline int collectPlayableKillers(const Board& b, const Move* killers, int count)
@@ -1340,7 +1498,22 @@ static Move parseUciMove(const Board& board, std::string s)
 namespace TT
 {
     enum ScoreType { GreaterOrEqual = 0, LessOrEqual = 1, Exact = 2 };
-    constexpr int DEFAULT_SIZE_MB = 1024;
+    constexpr int DEFAULT_SIZE_MB = 1024;    // (measured with 16 threads: 5% faster than 256 MB in searches of 2 seconds)
+
+    // the default: 1/16 of the installed memory, at most 1 GB - a PC with 4 GB shouldn't give a quarter of it away
+    static int defaultMB()
+    {
+        u64 bytes = 0;
+#ifdef _WIN32
+        MEMORYSTATUSEX m{};
+        m.dwLength = sizeof m;
+        if (GlobalMemoryStatusEx(&m)) bytes = m.ullTotalPhys;
+#elif defined(__linux__)
+        bytes = (u64)sysconf(_SC_PHYS_PAGES) * (u64)sysconf(_SC_PAGE_SIZE);
+#endif
+        if (bytes == 0) return DEFAULT_SIZE_MB;
+        return (int)std::clamp<u64>(((bytes >> 24) + 32) / 64 * 64, 64, DEFAULT_SIZE_MB);    // rounded to 64 MB
+    }
     constexpr size_t MAX_SIZE_MB = 1u << 20; // 1 TB, the real limit is your RAM
     constexpr int WAYS = 4;
     constexpr int SCORE_SHIFT = 25, DEPTH_SHIFT = 41, TYPE_SHIFT = 48, GEN_SHIFT = 50;
@@ -1412,11 +1585,18 @@ namespace TT
     //(measured: a write-intent prefetch, PREFETCHW, is no faster with 1 thread and slower with 16)
     inline void prefetch(u64 hash) { __builtin_prefetch(bucket(hash)); }
 
+    //The table is allocated when it is first needed (isready, go, ucinewgame ...), not at start-up: a GUI sets the
+    //Hash option right after starting the engine, and a tournament may start a dozen engines at once - each of them
+    //allocating and clearing the default 1 GB first would cost seconds and could run out of memory.
+    static size_t wantedMB = 0;      // 0: defaultMB()
+    static int clearThreads = 1;     // threads that clear the table: the engine's search threads, not every core
+
     static void clear()
     {
         generation = 0;
+        if (!table) return;
         size_t bytes = (size_t)bucketCount * sizeof(Bucket);
-        unsigned threads = std::max(1u, std::thread::hardware_concurrency());
+        unsigned threads = (unsigned)std::max(1, clearThreads);
         if (bytes < (64u << 20) || threads == 1) { std::memset((void*)table, 0, bytes); return; }
         std::vector<std::thread> pool;
         size_t chunk = ((bytes / threads) + 63) & ~size_t(63);
@@ -1435,18 +1615,45 @@ namespace TT
         mb = std::clamp<size_t>(mb, 1, MAX_SIZE_MB);
         u64 buckets = ((u64)mb << 20) / sizeof(Bucket);
         if (buckets == 0) buckets = 1;
+        if (table) { release(table); table = nullptr; bucketCount = 0; }   // free the old table first: room for the new one
         void* mem = allocate((size_t)buckets * sizeof(Bucket));
         if (!mem) return false;
-        Bucket* old = table;
         table = (Bucket*)mem;
         bucketCount = buckets;
-        if (old) release(old);
+        wantedMB = mb;
+        //VirtualAlloc hands out zeroed memory. Large pages are there at once, but normal ones only when they are first
+        //touched - 0.2 us each, on the clock of the first search. So those are touched now, by all threads.
+#ifdef _WIN32
+        if (largePages) generation = 0; else clear();
+#else
         clear();
+#endif
         return true;
     }
 
+    //allocates the table if there is none yet (low on memory: something smaller). true = it was allocated just now
+    static bool ensure()
+    {
+        if (table) return false;
+        if (wantedMB == 0) wantedMB = (size_t)defaultMB();
+        if (!resize(wantedMB)) for (size_t mb : { 256, 64, 16, 1 }) if (mb < wantedMB && resize(mb)) break;
+        return true;
+    }
+    static size_t sizeMB() { return (size_t)((bucketCount * sizeof(Bucket)) >> 20); }
+
     // a new game history: the results of earlier searches may depend on the old one, so they no longer cut
     inline void newGeneration() { if (++generation > GEN_MAX) clear(); }
+
+    //A new game (or "Clear Hash") forgets everything the table holds, and that at once: clearing 1 GB took 56 ms.
+    //Every position of the game gets this key mixed into its hash (Engine::setupPosition), so none of them ever
+    //matches an entry of an earlier game, and entries of an older generation are the first to be replaced.
+    static u64 gameKey = 0;
+    static void newGame()
+    {
+        static u64 seed = 0x3C6EF372FE94F82BULL;
+        gameKey = splitmix64(seed);
+        newGeneration();
+    }
 
     inline u64 pack(const Move& m, int score, int depth, int type)
     {
@@ -1747,7 +1954,7 @@ public:
         {
             Move best = pvBuffer[0];
             MoveGen gen{ moves, 0 };
-            s = evaluate(0, depth, alpha, beta, gen, best);
+            s = depth == 1 ? evaluateLeafParent(0, alpha, beta, gen, best) : evaluate(0, depth, alpha, beta, gen, best);
             if (killAborted || nodes >= maxNodes) break;
             if (s <= alpha && alpha > MIN_ALPHA) { alpha = std::max(MIN_ALPHA, alpha - delta); delta *= 2; continue; }
             if (s >= beta && beta < MAX_BETA)    { beta = std::min(MAX_BETA, beta + delta);    delta *= 2; continue; }
@@ -1865,7 +2072,7 @@ private:
     __attribute__((noinline)) void adoptLower(int ply, int remaining, int& alpha, int beta, Move& bm)
     {
         int g; Move m;
-        if (!TT::getLower(positions[ply].ZobristHash, remaining, ply, g, m) || g <= alpha || g >= beta || m.isNull()) return;
+        if (!TT::getLower(positions[ply].ZobristHash, remaining, ply, g, m) || g <= alpha || g >= beta || m.isNull() || !MoveGen::fits(positions[ply], m)) return;
         alpha = g;
         bm = m;
         const int index = indexPV(ply);
@@ -1957,12 +2164,13 @@ private:
         if (remaining == 0) return evaluateQuiet(ply, alpha, beta, gen);
         if (forcedCut(ply)) return positions[ply].signedScore();
 
-        truncatePV(ply);
+        if (beta - alpha > 1) truncatePV(ply);         // (only PV nodes ever extend or read it)
         u64 hash = positions[ply].ZobristHash;
         if (gameHistory->contains(hash)) return 0;     // a position of the game again: draw by repetition
         Move bm; int ttScore;
-        if (remaining < Tune::TTMinDepth) return evaluate(ply, remaining, alpha, beta, gen, bm);
+        if (remaining < Tune::TTMinDepth) return remaining == 1 ? evaluateLeafParent(ply, alpha, beta, gen, bm) : evaluate(ply, remaining, alpha, beta, gen, bm);
         if (TT::getScore(hash, remaining, ply, alpha, beta, bm, ttScore)) return ttScore;
+        if (!bm.isNull() && !MoveGen::fits(positions[ply], bm)) bm = Move();      // another position with the same key
         //the stored best move is searched first and its child probes the table at once: start that memory access now
         if (Tune::EarlyPrefetch && remaining >= 2 && !bm.isNull()) TT::prefetch(positions[ply].hashAfter(bm));
 
@@ -1973,7 +2181,7 @@ private:
             return beta;
         }
 
-        int s = evaluate(ply, remaining, alpha, beta, gen, bm);
+        int s = remaining == 1 ? evaluateLeafParent(ply, alpha, beta, gen, bm) : evaluate(ply, remaining, alpha, beta, gen, bm);
         if (fromTT) { fromTT = false; return s; }      // another thread's result, the table has it already (unwinding)
 
         //an aborted search returns garbage scores while unwinding - never put those in the shared table
@@ -2004,21 +2212,60 @@ private:
 
     static bool historyOn() { return OPT_HISTORY && (Tune::SortQuiets1 > 0 || Tune::SortQuiets2 > 0); }   // else nobody reads it
 
-    enum Stage { TTMove, Captures, Killers, Quiets, LeafQuiets };
+    enum Stage { TTMove, Captures, Killers, Quiets, BadCaptures };
     // bm / k0 / k1: packed moves that were already offered earlier in this node (0 = none) -> never search them twice
     // sorted: how many more quiet moves are picked by their history score (the rest follow in generation order)
     // picked: how many moves from 'next' on were already selected (by prefetchAhead)
-    // ahead: index of the move whose hash bucket prefetchAhead requested last (-1 = none)
+    // ahead / ready: the last moves prefetchAhead computed the hash after, with that hash (packed moves, 0 = none). By
+    // move and not by index: the moves of a node change places (losing captures are moved to the front, for example)
     // end: end of the current stage's moves; preKillers / preQuiets: where the killer and quiet stages start if they
     // were generated ahead of time (-1 = not yet, see prefetchAhead)
     // childHash: the children need their hash key (quiescence nodes never use it)
-    struct PlayState { Stage stage; int next; int end; int played; u32 bm; u32 k0; u32 k1; int remaining; int sorted; int picked; int ahead;
-                       int preKillers; int preQuiets; bool childHash; u64 aheadHash = 0; };
-    static int quietSorting(int remaining) { return OPT_HISTORY ? (remaining >= 2 ? Tune::SortQuiets2 : Tune::SortQuiets1) : 0; }
+    struct PlayState { Stage stage; int next; int end; int played; u32 bm; u32 k0; u32 k1; int remaining; int sorted; int picked;
+                       int preKillers; int preQuiets; bool childHash;
+                       u32 ahead = 0, ready = 0; u64 aheadHash = 0, readyHash = 0;
+                       int capFirst = 0, bad = 0;           // losing captures, moved to [capFirst, capFirst + bad): searched last
+                       u64 evade = ~0ULL; };   // in check: where a piece other than the king has to go (Board::evasionTargets)
+    //Static exchange evaluation: the material balance if both sides keep capturing on m.to with their least valuable
+    //piece. Only for the order of moves. A capture of a piece worth at least the capturing one never loses: 0.
+    static int see(const Board& b, const Move& m)
+    {
+        static const int V[8] = { 0, 100, 320, 330, 500, 900, 20000, 0 };   // by piece type >> 2: pawn 1 .. king 6
+        const int attacker = V[(m.flags & P::TypeMask) >> 2], victim = V[(m.target & P::TypeMask) >> 2];
+        if (m.flags >= 32 || attacker <= victim) return 0;     // en passant, promotions: never last
+        const int to = m.to;
+        const u64 toBit = 1ULL << to, diag = b.Bishops | b.Queens, orth = b.Rooks | b.Queens;
+        const u64 whitePawns = (((toBit & 0xFEFEFEFEFEFEFEFEULL) >> 9) | ((toBit & 0x7F7F7F7F7F7F7F7FULL) >> 7)) & b.White;
+        const u64 blackPawns = (((toBit & 0xFEFEFEFEFEFEFEFEULL) << 7) | ((toBit & 0x7F7F7F7F7F7F7F7FULL) << 9)) & b.Black;
+        const u64 fixed = ((whitePawns | blackPawns) & b.Pawns) | (KnightTargets[to] & b.Knights) | (KingTargets[to] & b.Kings);
+        u64 occ = (b.White | b.Black) ^ (1ULL << m.from);
+        int gain[32], d = 0, onSquare = attacker;
+        gain[0] = victim;
+        bool white = b.SideToMove != WHITE;
+        while (d < 31)
+        {
+            const u64 attackers = (fixed | (GetBishopTargets(occ, to) & diag) | (GetRookTargets(occ, to) & orth)) & occ & ~toBit;   // (some builds include the square itself)
+            const u64 mine = attackers & (white ? b.White : b.Black);
+            if (!mine) break;
+            int type = 1;
+            u64 x = mine & b.Pawns;
+            for (; !x; x = mine & b.BB[++type + 1]) {}
+            if (type == 6 && (attackers & (white ? b.Black : b.White))) break;       // the king can't capture a defended piece
+            d++;
+            gain[d] = onSquare - gain[d - 1];
+            if (std::max(-gain[d - 1], gain[d]) < 0) break;                          // neither side gains by going on
+            onSquare = V[type];
+            occ ^= x & (0 - x);
+            white = !white;
+        }
+        while (d > 0) { gain[d - 1] = -std::max(-gain[d - 1], gain[d]); d--; }
+        return gain[0];
+    }
+
+    static int quietSorting(int remaining)
+ { return OPT_HISTORY ? (remaining >= 2 ? (remaining >= Tune::SortMinDepth ? Tune::SortQuiets2 : 0) : Tune::SortQuiets1) : 0; }
 
     //alpha-beta bookkeeping of an interior node after a move returned score s; true = beta cutoff.
-    //A named type and not a lambda because leafQuiets takes it: a template would be instantiated at the end of the
-    //file, where the baseline '#pragma GCC target' applies - the faster CPU builds would get x86-64 code there.
     struct NodeUpdate
     {
         Searcher& self;
@@ -2048,9 +2295,8 @@ private:
         }
     };
 
-    // leaf != nullptr: the children are quiescence nodes (see isQuietLeafMove / evaluateQuiet). A move whose child
-    // would stand pat at once is not played: 'skipped' is set and the move counts as played with score 'alpha'.
-    inline bool play(int ply, PlayState& st, MoveGen& gen, u64 testMask, bool prefetch, const Board::CheckInfo* leaf, int alpha, bool& skipped)
+    // plays the next move of the node into positions[ply + 1]; false: no moves left
+    inline bool play(int ply, PlayState& st, MoveGen& gen, u64 testMask, bool prefetch)
     {
         const Board& current = positions[ply];
         Board& nxt = positions[ply + 1];
@@ -2060,7 +2306,10 @@ private:
             {
                 switch (st.stage)
                 {
-                    case TTMove: st.next = gen.collectCaptures(current); st.end = gen.next; scoreCaptures(st.next, st.end); st.stage = Captures; continue;
+                    case TTMove:
+                        st.next = st.capFirst = gen.collectCaptures(current, st.evade); st.end = gen.next;
+                        scoreCaptures(st.next, st.end);
+                        st.stage = Captures; continue;
                     case Captures:
                         if (st.preKillers >= 0) { st.next = st.preKillers; st.end = st.preQuiets; }
                         else { st.next = gen.collectPlayableKillers(current, killers.span(ply), KillerMoves::width); st.end = gen.next; }
@@ -2069,16 +2318,17 @@ private:
                         st.stage = Killers; continue;
                     case Killers:
                         st.sorted = quietSorting(st.remaining);
-                        //the quiet moves of a remaining == 1 node: see leafQuiets (same moves, same order)
-                        if (leaf && st.sorted == 0 && !st.childHash && !historyOn() && Tune::BulkLeaf) { st.stage = LeafQuiets; return false; }
                         if (st.preQuiets >= 0) { st.next = st.preQuiets; st.end = gen.next; }   // (only generated ahead when unsorted)
                         else
                         {
-                            st.next = gen.collectQuiets(current); st.end = gen.next;
+                            st.next = gen.collectQuiets(current, st.evade); st.end = gen.next;
                             if (st.sorted > 0) scoreQuiets(ply, st.next, st.end);
                         }
                         st.stage = Quiets; continue;
-                    case Quiets: case LeafQuiets: return false;
+                    case Quiets:
+                        if (st.bad > 0) { st.next = st.capFirst; st.end = st.capFirst + st.bad; st.stage = BadCaptures; st.picked = 0; continue; }
+                        return false;
+                    case BadCaptures: return false;
                 }
             }
             if (st.stage == Captures) { if (!st.picked) pickBest(st.next, st.end); }
@@ -2088,130 +2338,16 @@ private:
             const u32 pk = m.pack();
             //the TT move was already searched first; the killers were already searched in the Killers stage
             if (st.stage != TTMove && (pk == st.bm || (st.stage == Quiets && (pk == st.k0 || pk == st.k1)))) continue;
-            if (leaf && Board::isQuietLeafMove(m, testMask, *leaf))
-            {
-                Evaluation e = current.Eval; e.update(m);
-                if (current.SideToMove * e.score <= alpha) { st.played++; skipped = true; return true; }
-                nxt.playLegal(current, m, e, st.childHash);   // legal: isQuietLeafMove only accepts moves that need no test
-                st.played++;
-                return true;
-            }
+            if (st.stage == Captures && Tune::SeeDepth > 0 && st.remaining >= Tune::SeeDepth && see(current, m) < 0) { moves[st.capFirst + st.bad++] = m; continue; }
             const bool test = Board::needsTest(m, testMask);
-            if (st.childHash ? nxt.playSearch(current, m, test, prefetch) : nxt.playQuiet(current, m, test))
+            const u64 known = pk == st.ready ? st.readyHash : pk == st.ahead ? st.aheadHash : 0;
+            if (st.childHash ? nxt.playSearch(current, m, test, prefetch, known) : nxt.playQuiet(current, m, test))
             {
                 st.played++;
                 if (prefetch) prefetchAhead(ply, st, gen);
                 return true;
             }
         }
-    }
-
-    //The quiet moves of a remaining == 1 node that is not in check, in exactly the order collectQuiets produces them.
-    //Their children are quiescence nodes, and nearly always they would stand pat at once (see evaluate). Here that
-    //is decided per PIECE: if even the best square this piece could move to (MaxQuietGain) leaves its side's
-    //score <= alpha, every move of it that certainly gives no check scores exactly alpha - those moves are only
-    //counted (as played moves and as evaluated nodes), not generated one by one. Everything else is handled move by
-    //move exactly like in play(). Returns true on a beta cutoff.
-    bool leafQuiets(int ply, PlayState& st, MoveGen gen, u64 testMask, const Board::CheckInfo& ci, const int& alpha, int beta, bool pvNode, NodeUpdate& update)
-    {
-        const Board& current = positions[ply];
-        Board& nxt = positions[ply + 1];
-        const bool white = current.SideToMove == WHITE;
-        const int color = white ? P::White : P::Black, flip = white ? 56 : 0;
-        const u64 own = white ? current.White : current.Black, occ = current.White | current.Black, empty = ~occ;
-        const u64 noBulk = testMask | ci.discovered;
-        const int sideScore = current.signedScore();
-
-        //one move, the normal way. true = beta cutoff
-        auto single = [&](const Move& m) -> bool
-        {
-            const u32 pk = m.pack();
-            if (pk == st.bm || pk == st.k0 || pk == st.k1) return false;   // already searched in an earlier stage
-            if (Board::isQuietLeafMove(m, testMask, ci))
-            {
-                Evaluation e = current.Eval; e.update(m);
-                if (current.SideToMove * e.score <= alpha) { st.played++; nodes++; return update(m, alpha); }
-                nxt.playLegal(current, m, e, false);
-            }
-            else if (!nxt.playQuiet(current, m, Board::needsTest(m, testMask))) return false;
-            st.played++;
-            played[ply] = m;
-            return update(m, searchMove(ply, 1, alpha, beta, st.played == 1, pvNode, gen));
-        };
-        //targets of the TT move / killers from this square: they were searched already, never count them
-        auto searched = [&](int flags, int from) -> u64
-        {
-            u64 x = 0;
-            for (u32 pk : { st.bm, st.k0, st.k1 })
-                if (pk) { Move e = Move::unpack(pk); if (e.flags == flags && e.from == from) x |= 1ULL << e.to; }
-            return x;
-        };
-        auto count = [&](u64 bits) { int k = std::popcount(bits); nodes += k; st.played += k; };
-        //all quiet moves of one piece, targets in ascending order
-        auto piece = [&](int flags, int from, u64 targets) -> bool
-        {
-            if (!((noBulk >> from) & 1) && sideScore + Ev::MaxQuietGain[Ev::pieceIndex(flags)][from ^ flip] + 2 <= alpha)
-            {
-                u64 single1 = targets & (ci.checkSquares[(flags & P::TypeMask) >> 2] | searched(flags, from));
-                u64 bulk = targets & ~single1;
-                for (; single1; single1 = ClearLSB(single1))
-                {
-                    const int to = LSB(single1);
-                    const u64 below = bulk & ((1ULL << to) - 1);
-                    count(below); bulk ^= below;
-                    if (single(Move(flags, from, to, P::None))) return true;
-                }
-                count(bulk);
-                return false;
-            }
-            for (; targets; targets = ClearLSB(targets))
-                if (single(Move(flags, from, LSB(targets), P::None))) return true;
-            return false;
-        };
-        auto pawnPush = [&](int from, int to) -> bool
-        {
-            const int flags = color | P::Pawn;
-            if (!((noBulk >> from) & 1) && !((ci.checkSquares[P::Pawn >> 2] >> to) & 1) && !((searched(flags, from) >> to) & 1) &&
-                sideScore + Ev::MaxQuietGain[0][from ^ flip] + 2 <= alpha)
-            {
-                count(1ULL);
-                return false;
-            }
-            return single(Move(flags, from, to, P::None));
-        };
-
-        int sq = LSB(current.Kings & own);
-        if (piece(color | P::King, sq, KingTargets[sq] & empty)) return true;
-        for (u64 x = current.Knights & own; x; x = ClearLSB(x)) { sq = LSB(x); if (piece(color | P::Knight, sq, KnightTargets[sq] & empty)) return true; }
-        for (u64 x = current.Bishops & own; x; x = ClearLSB(x)) { sq = LSB(x); if (piece(color | P::Bishop, sq, GetBishopTargets(occ, sq) & empty)) return true; }
-        for (u64 x = current.Rooks & own; x; x = ClearLSB(x)) { sq = LSB(x); if (piece(color | P::Rook, sq, GetRookTargets(occ, sq) & empty)) return true; }
-        for (u64 x = current.Queens & own; x; x = ClearLSB(x)) { sq = LSB(x); if (piece(color | P::Queen, sq, GetQueenTargets(occ, sq) & empty)) return true; }
-
-        const u64 pawns = current.Pawns & own;
-        const u64 one = (white ? pawns << 8 : pawns >> 8) & empty;
-        const u64 promo = white ? 0xFF00000000000000ULL : 0x00000000000000FFULL;
-        const int back = white ? -8 : 8;
-        for (u64 t = one & ~promo; t; t = ClearLSB(t)) { const int to = LSB(t); if (pawnPush(to + back, to)) return true; }
-        for (u64 t = one & promo; t; t = ClearLSB(t))
-        {
-            const int to = LSB(t), from = to + back, flags = color | P::Pawn;
-            if (single(Move(flags | P::QueenPromotion, from, to, P::None)) || single(Move(flags | P::RookPromotion, from, to, P::None)) ||
-                single(Move(flags | P::BishopPromotion, from, to, P::None)) || single(Move(flags | P::KnightPromotion, from, to, P::None))) return true;
-        }
-        const u64 two = (white ? one << 8 : one >> 8) & empty & (white ? 0x00000000FF000000ULL : 0x000000FF00000000ULL);
-        for (u64 t = two; t; t = ClearLSB(t)) { const int to = LSB(t); if (pawnPush(to + 2 * back, to)) return true; }
-
-        if (white)
-        {
-            if (current.canWhiteCastleLong() && !current.isAttackedByBlack(4) && !current.isAttackedByBlack(3) && single(WhiteCastlingLong)) return true;
-            if (current.canWhiteCastleShort() && !current.isAttackedByBlack(4) && !current.isAttackedByBlack(5) && single(WhiteCastlingShort)) return true;
-        }
-        else
-        {
-            if (current.canBlackCastleLong() && !current.isAttackedByWhite(60) && !current.isAttackedByWhite(59) && single(BlackCastlingLong)) return true;
-            if (current.canBlackCastleShort() && !current.isAttackedByWhite(60) && !current.isAttackedByWhite(61) && single(BlackCastlingShort)) return true;
-        }
-        return false;
     }
 
     //The hash table bucket of a child is needed as soon as its search starts: a cache miss there (DRAM + page walk,
@@ -2230,19 +2366,23 @@ private:
             !moves[st.next - 1].isQuiet() && quietSorting(st.remaining) == 0)
         {
             st.preKillers = gen.collectPlayableKillers(b, killers.span(ply), KillerMoves::width);
-            st.preQuiets = gen.collectQuiets(b);
+            st.preQuiets = gen.collectQuiets(b, st.evade);
         }
-        const int avail = gen.next - st.next;            // this stage and stages generated ahead of it
+        const int avail = (st.stage == BadCaptures ? st.end : gen.next) - st.next;      // this stage and stages generated ahead of it
         if (avail <= 0) return;
         const bool sortedQuiets = st.stage == Quiets && st.sorted > 0;          // history picks: one ahead only
         const int reach = std::min(avail, sortedQuiets ? 1 : Tune::PrefetchAhead);
         if (st.stage == Captures || sortedQuiets)
             for (const int sorted = std::min(reach, st.end - st.next); st.picked < sorted; st.picked++) pickBest(st.next + st.picked, st.end);
-        if (st.ahead != st.next) TT::prefetch(b.hashAfter(moves[st.next]));
-        else if (Tune::Grandchild && st.remaining >= 3)     //requested one call ago, so it has arrived: peek
+        const u32 next = moves[st.next].pack();
+        const bool arrived = st.ahead == next;            // requested one call ago
+        st.readyHash = arrived ? st.aheadHash : b.hashAfter(moves[st.next]);
+        st.ready = next;
+        if (!arrived) TT::prefetch(st.readyHash);
+        else if (Tune::Grandchild && st.remaining >= 3)     // so it is in the cache by now: peek
         {
             u64 data;
-            if (TT::find(st.aheadHash, data))
+            if (TT::find(st.readyHash, data))
             {
                 const Move g = TT::dMove(data);
                 if (!g.isNull()) TT::prefetch(b.hashAfter2(moves[st.next], g));
@@ -2252,7 +2392,7 @@ private:
         {
             st.aheadHash = b.hashAfter(moves[st.next + 1]);
             TT::prefetch(st.aheadHash);
-            st.ahead = st.next + 1;
+            st.ahead = moves[st.next + 1].pack();
         }
     }
 
@@ -2277,32 +2417,27 @@ private:
         const Board& current = positions[ply];
         const bool inCheck = current.isChecked(current.SideToMove);
         const u64 testMask = inCheck ? ~0ULL : current.legalityTestMask();
+        const u64 evade = inCheck ? current.evasionTargets() : ~0ULL;
         const bool pvNode = beta - alpha > 1;
         const bool prefetch = remaining - 1 >= std::max(1, Tune::TTMinDepth);   // will the children probe the table?
         const bool mayDefer = parallel && Tune::DeferDepth > 0 && remaining >= Tune::DeferDepth;
-        const bool share = parallel && pvNode && Tune::ShareAlpha && remaining >= 2;
+        //(the root shares its best score even with one thread: the table then holds the best move of an unfinished
+        //iteration, see Engine::takeUnfinishedIteration. Alone, the root only reads back its own score: same search)
+        const bool share = pvNode && (parallel || ply == 0) && Tune::ShareAlpha && remaining >= 2;
         pathAlpha[ply] = alpha; pathBeta[ply] = beta;
-        PlayState st{ TTMove, gen.collect(bm), gen.next, 0, bm.pack(), 0, 0, remaining, 0, 0, -1, -1, -1, remaining >= 2 || mayDefer };
+        PlayState st{ TTMove, gen.collect(bm), gen.next, 0, bm.pack(), 0, 0, remaining, 0, 0, -1, -1, remaining >= 2 || mayDefer };
+        st.evade = evade;
         Move tried[64];
         Move* const deferred = deferredAt[ply].moves;
         u64* const deferredKey = deferredAt[ply].keys;
         int triedCount = 0, deferredCount = 0;
-        const bool history = historyOn();
+        const bool history = historyOn() && remaining >= Tune::HistMinDepth;
 
         NodeUpdate update{ *this, alpha, bm, tried, triedCount, beta, ply, remaining, pvNode, history };
 
-        //remaining == 1: every child is a quiescence node. Most of them stand pat at once (their static eval already
-        //reaches their beta = -alpha): such a child returns exactly -alpha, so the move scores exactly alpha. Moves
-        //that certainly don't give check get that answer from the eval update alone, without playing them.
-        Board::CheckInfo ci;
-        const bool leafParent = remaining == 1 && !inCheck;
-        if (leafParent) current.checkInfo(ci);
-        bool skipped = false;
-
-        while (play(ply, st, gen, testMask, prefetch, leafParent ? &ci : nullptr, alpha, skipped))
+        while (play(ply, st, gen, testMask, prefetch))
         {
             const Move m = moves[st.next - 1];
-            if (skipped) { skipped = false; nodes++; update(m, alpha); continue; }   // the child's node, evaluated
             u64 busy = 0;
             if (mayDefer && st.played > 1)
             {
@@ -2320,7 +2455,6 @@ private:
             if (update(m, s)) return beta;
             if (share && alpha > before) publishLower(ply, remaining, alpha, bm);
         }
-        if (st.stage == LeafQuiets && leafQuiets(ply, st, gen, testMask, ci, alpha, beta, pvNode, update)) return beta;
         //the deferred moves: first those no longer busy (their results are probably in the table by now), a move another
         //thread is still searching only when nothing else is left - then this thread helps with it
         for (int left = deferredCount; left > 0; left--)
@@ -2345,135 +2479,417 @@ private:
         return alpha;
     }
 
+    // ---- remaining == 1, not in check: every child is a quiescence node. Two thirds of all interior nodes are of this
+    //kind, so they get a function of their own - the moves of evaluate() in the same order (hash table move, captures,
+    //killers, quiet moves), without what only deeper nodes need: hash keys and prefetching for the children, moves
+    //deferred for other threads, scores shared between threads, history. A move that certainly scores <= alpha (see
+    //Board::LeafView) isn't played; quiet moves are dealt with whole pieces at a time.
+    struct LeafParent
+    {
+        Searcher& self;
+        const Board& current;
+        Board& nxt;
+        MoveGen gen;                        // the children generate their moves after ours
+        const int ply, beta;
+        const bool pvNode;
+        int& alpha;
+        Move& bm;
+        const u64 testMask;
+        const Board::CheckInfo& ci;
+        Board::LeafView view;
+        u32 done[3];                        // hash table move and killers: searched before the quiet moves
+        int played = 0, result = 0;
+
+        //true: the node is finished, its value is 'result' (a beta cutoff, or another thread finished an ancestor)
+        inline bool search(const Move& m)
+        {
+            const bool noCheck = Board::givesNoCheck(m, ci);
+            if (noCheck && (m.target != P::None ? view.captureAtMostAlpha(m) : view.quietAtMostAlpha(m))) { self.nodes++; return false; }
+            if (!nxt.playQuiet(current, m, Board::needsTest(m, testMask))) return false;
+            nxt.Safe = noCheck;
+            played++;
+            const int s = -self.evaluateQuiet(ply + 1, -beta, -alpha, gen);
+            if (self.unwinding(ply, result)) return true;
+            if (s <= alpha) return false;
+            bm = m;
+            if (pvNode) self.extendPV(ply, m);
+            if (m.isQuiet()) self.killers.add(ply, m);
+            alpha = s;
+            if (s >= beta) { result = beta; return true; }
+            view.setAlpha(alpha);
+            return false;
+        }
+
+        //The quiet moves, in exactly the order collectQuiets produces them. Their children nearly always stand pat at
+        //once. That is decided per PIECE: if even the most it could gain (Ev::QuietGainMg / Eg) leaves the evaluation
+        //<= alpha, every move of it that certainly gives no check scores at most alpha - those are only counted, not
+        //generated one by one. Everything else goes through search() move by move.
+        inline bool single(const Move& m)
+        {
+            const u32 pk = m.pack();
+            return pk != done[0] && pk != done[1] && pk != done[2] && search(m);
+        }
+        inline void count(u64 bits) { const int k = std::popcount(bits); self.nodes += k; played += k; }
+        inline bool piece(int flags, int from, u64 targets, u64 noBulk, u64 searchedFrom)
+        {
+            const int pi = Ev::pieceIndex(flags), sq = from ^ view.flip;
+            if (!((noBulk >> from) & 1) && view.quietGainAtMostAlpha(Ev::QuietGainMg[pi][sq], Ev::QuietGainEg[pi][sq]))
+            {
+                u64 one = targets & ci.checkSquares[(flags & P::TypeMask) >> 2];         // may give check: move by move
+                if ((searchedFrom >> from) & 1)
+                    for (u32 pk : done) if (pk) { const Move e = Move::unpack(pk); if (e.flags == flags && e.from == from) one |= targets & (1ULL << e.to); }
+                u64 bulk = targets & ~one;
+                for (; one; one = ClearLSB(one))
+                {
+                    const int to = LSB(one);
+                    const u64 below = bulk & ((1ULL << to) - 1);
+                    count(below); bulk ^= below;
+                    if (single(Move(flags, from, to, P::None))) return true;
+                }
+                count(bulk);
+                return false;
+            }
+            for (; targets; targets = ClearLSB(targets))
+                if (single(Move(flags, from, LSB(targets), P::None))) return true;
+            return false;
+        }
+        inline bool pawnPush(int flags, int from, int to, u64 noBulk, u64 searchedFrom)
+        {
+            const int sq = from ^ view.flip;
+            if (!(((noBulk | searchedFrom) >> from) & 1) && !((ci.checkSquares[P::Pawn >> 2] >> to) & 1) &&
+                view.quietGainAtMostAlpha(Ev::QuietGainMg[0][sq], Ev::QuietGainEg[0][sq])) { count(1ULL); return false; }
+            return single(Move(flags, from, to, P::None));
+        }
+        bool quiets()
+        {
+            const bool white = current.SideToMove == WHITE;
+            const int color = white ? P::White : P::Black;
+            const u64 own = white ? current.White : current.Black, occ = current.White | current.Black, empty = ~occ;
+            const u64 noBulk = testMask | ci.discovered;
+            u64 searchedFrom = 0;
+            for (u32 pk : done) if (pk) searchedFrom |= 1ULL << Move::unpack(pk).from;
+
+            int sq = LSB(current.Kings & own);
+            if (piece(color | P::King, sq, KingTargets[sq] & empty, noBulk, searchedFrom)) return true;
+            for (u64 x = current.Knights & own; x; x = ClearLSB(x)) { sq = LSB(x); if (piece(color | P::Knight, sq, KnightTargets[sq] & empty, noBulk, searchedFrom)) return true; }
+            for (u64 x = current.Bishops & own; x; x = ClearLSB(x)) { sq = LSB(x); if (piece(color | P::Bishop, sq, GetBishopTargets(occ, sq) & empty, noBulk, searchedFrom)) return true; }
+            for (u64 x = current.Rooks & own; x; x = ClearLSB(x)) { sq = LSB(x); if (piece(color | P::Rook, sq, GetRookTargets(occ, sq) & empty, noBulk, searchedFrom)) return true; }
+            for (u64 x = current.Queens & own; x; x = ClearLSB(x)) { sq = LSB(x); if (piece(color | P::Queen, sq, GetQueenTargets(occ, sq) & empty, noBulk, searchedFrom)) return true; }
+
+            const int flags = color | P::Pawn, back = white ? -8 : 8;
+            const u64 pawns = current.Pawns & own;
+            const u64 one = (white ? pawns << 8 : pawns >> 8) & empty;
+            const u64 promo = white ? 0xFF00000000000000ULL : 0x00000000000000FFULL;
+            for (u64 t = one & ~promo; t; t = ClearLSB(t)) { const int to = LSB(t); if (pawnPush(flags, to + back, to, noBulk, searchedFrom)) return true; }
+            for (u64 t = one & promo; t; t = ClearLSB(t))
+            {
+                const int to = LSB(t), from = to + back;
+                if (single(Move(flags | P::QueenPromotion, from, to, P::None)) || single(Move(flags | P::RookPromotion, from, to, P::None)) ||
+                    single(Move(flags | P::BishopPromotion, from, to, P::None)) || single(Move(flags | P::KnightPromotion, from, to, P::None))) return true;
+            }
+            const u64 two = (white ? one << 8 : one >> 8) & empty & (white ? 0x00000000FF000000ULL : 0x000000FF00000000ULL);
+            for (u64 t = two; t; t = ClearLSB(t)) { const int to = LSB(t); if (pawnPush(flags, to + 2 * back, to, noBulk, searchedFrom)) return true; }
+
+            if (current.CastleFlags & (white ? WhiteCastlingBits : BlackCastlingBits))
+            {
+                if (white)
+                {
+                    if (current.canWhiteCastleLong() && !current.isAttackedByBlack(4) && !current.isAttackedByBlack(3) && single(WhiteCastlingLong)) return true;
+                    if (current.canWhiteCastleShort() && !current.isAttackedByBlack(4) && !current.isAttackedByBlack(5) && single(WhiteCastlingShort)) return true;
+                }
+                else
+                {
+                    if (current.canBlackCastleLong() && !current.isAttackedByWhite(60) && !current.isAttackedByWhite(59) && single(BlackCastlingLong)) return true;
+                    if (current.canBlackCastleShort() && !current.isAttackedByWhite(60) && !current.isAttackedByWhite(61) && single(BlackCastlingShort)) return true;
+                }
+            }
+            return false;
+        }
+    };
+
+    int evaluateLeafParent(int ply, int alpha, int beta, MoveGen gen, Move& bm)
+    {
+        const Board& current = positions[ply];
+        if (current.isChecked(current.SideToMove)) return evaluate(ply, 1, alpha, beta, gen, bm);
+        nodes++;
+        Board::CheckInfo ci;
+        current.checkInfo(ci);
+        const u32 hashMove = bm.pack();
+        const Move first = bm;                                  // (bm changes when a move raises alpha)
+        LeafParent node{ *this, current, positions[ply + 1], gen, ply, beta, beta - alpha > 1, alpha, bm,
+                         current.legalityTestMask(), ci, Board::LeafView(current, alpha), { hashMove, 0, 0 } };
+
+        if (hashMove && node.search(first)) return node.result;
+        const int captures = leafCaptures(current, gen, node.view, ci);
+        node.gen = gen;
+        for (int i = captures; i < gen.next; i++)
+        {
+            if (gen.next - i > 1) pickBest(i, gen.next);
+            if (moves[i].pack() != hashMove && node.search(moves[i])) return node.result;
+        }
+        Move killer[KillerMoves::width];
+        int count = 0;
+        const Move* const k = killers.span(ply);
+        for (int j = 0; j < KillerMoves::width; j++) if (MoveGen::isPlayableQuiet(current, k[j])) { node.done[1 + count] = k[j].pack(); killer[count++] = k[j]; }
+        for (int j = 0; j < count; j++) if (node.done[1 + j] != hashMove && node.search(killer[j])) return node.result;
+        if (node.quiets()) return node.result;
+        //nothing played or counted: is there a legal move at all?
+        if (node.played == 0 && !hasLegalMove(ply, gen)) return 0;
+        return alpha;
+    }
+
+    //(rare: only when no move of a remaining == 1 node was played or counted)
+    __attribute__((noinline)) bool hasLegalMove(int ply, MoveGen gen)
+    {
+        const Board& current = positions[ply];
+        for (int i = gen.collectAll(current); i < gen.next; i++)
+            if (positions[ply + 1].playQuiet(current, moves[i], true)) return true;
+        return false;
+    }
+
+    //The captures of a leaf parent or quiescence node (not in check) that can matter: see Board::usefulVictims for the
+    //kinds of victims, then every plain capture that certainly scores <= alpha and gives no check is left out, too.
+    //Written for the CPU: generation, evaluation, check test and ordering score in one pass without a branch per
+    //capture - each one is written, and kept by advancing the counter. (Exactly on the limit it is kept: playing a move
+    //is always right.) Same order as collectCaptures. Returns the index of the first; the last is at gen.next - 1
+    inline int leafCaptures(const Board& b, MoveGen& gen, const Board::LeafView& view, const Board::CheckInfo& ci)
+    {
+        int idxOf[6];
+        const u64 targets = Board::usefulVictims(b, view, ci, idxOf);
+        const bool white = b.SideToMove == WHITE;
+        const int color = white ? P::White : P::Black, enemyColor = white ? P::Black : P::White, flip = view.flip, packed = view.packed, limit = view.limit;
+        const u64 own = white ? b.White : b.Black, all = white ? b.Black : b.White, occ = own | all, discovered = ci.discovered;
+        const u64 t2 = b.Pawns | b.Bishops | b.Queens, t3 = b.Knights | b.Bishops | b.Kings, t4 = b.Kings | b.Rooks | b.Queens;
+        const int first = gen.next;
+        Move* const out = moves + first; int* const score = scores + first;
+        int n = 0, seen = 0;
+
+        //all plain captures of one piece: 'pm' its row in the evaluation tables, 'base' the evaluation without it
+        auto piece = [&](int type, int from, u64 x)
+        {
+            if (!x) return;
+            const int pm = ((type >> 2) - 1) << 6, attacker = type >> 2, base = packed - Ev::PackedTables[pm | (from ^ flip)], flags = color | type;
+            const u64 checks = ((discovered >> from) & 1) ? ~0ULL : ci.checkSquares[type >> 2];
+            do
+            {
+                const int to = LSB(x), sq = to ^ flip;
+                x = ClearLSB(x);
+                const int victim = (int)((t2 >> to) & 1) | (int)((t3 >> to) & 1) << 1 | (int)((t4 >> to) & 1) << 2;   // piece type >> 2: pawn 1 .. queen 5
+                const int p = base + Ev::PackedTables[pm | sq] + Ev::PackedTables[((victim - 1) << 6) | (sq ^ 56)];
+                const int s = Board::LeafView::blend(idxOf[victim - 1], Board::LeafView::mgOf(p), Board::LeafView::egOf(p));
+                out[n] = Move(flags, from, to, enemyColor | (victim << 2));
+                score[n] = 6 * victim - attacker;
+                n += (s >= limit) | (int)((checks >> to) & 1);
+                seen++;
+            } while (x);
+        };
+        int sq = LSB(b.Kings & own);
+        piece(P::King, sq, KingTargets[sq] & targets);
+        for (u64 x = b.Knights & own; x; x = ClearLSB(x)) { sq = LSB(x); piece(P::Knight, sq, KnightTargets[sq] & targets); }
+        for (u64 x = b.Bishops & own; x; x = ClearLSB(x)) { sq = LSB(x); piece(P::Bishop, sq, GetBishopTargets(occ, sq) & targets); }
+        for (u64 x = b.Rooks & own; x; x = ClearLSB(x)) { sq = LSB(x); piece(P::Rook, sq, GetRookTargets(occ, sq) & targets); }
+        for (u64 x = b.Queens & own; x; x = ClearLSB(x)) { sq = LSB(x); piece(P::Queen, sq, GetQueenTargets(occ, sq) & targets); }
+
+        const u64 pawns = b.Pawns & own, lastRank = white ? 0xFF00000000000000ULL : 0x00000000000000FFULL;
+        const u64 capL = (white ? (pawns & 0xFEFEFEFEFEFEFEFEULL) << 7 : (pawns & 0xFEFEFEFEFEFEFEFEULL) >> 9) & all;
+        const u64 capR = (white ? (pawns & 0x7F7F7F7F7F7F7F7FULL) << 9 : (pawns & 0x7F7F7F7F7F7F7F7FULL) >> 7) & all;
+        const int backL = white ? -7 : 9, backR = white ? -9 : 7;
+        for (u64 x = capL & targets & ~lastRank; x; x = ClearLSB(x)) { const int to = LSB(x); piece(P::Pawn, to + backL, 1ULL << to); }
+        for (u64 x = capL & lastRank; x; x = ClearLSB(x)) { promotions(b, LSB(x) + backL, LSB(x), out, score, n); seen += 4; }
+        for (u64 x = capR & targets & ~lastRank; x; x = ClearLSB(x)) { const int to = LSB(x); piece(P::Pawn, to + backR, 1ULL << to); }
+        for (u64 x = capR & lastRank; x; x = ClearLSB(x)) { promotions(b, LSB(x) + backR, LSB(x), out, score, n); seen += 4; }
+        if (b.EnPassant)
+        {
+            const u64 ep = b.EnPassant;
+            const u64 epL = (white ? (pawns & 0x000000FE00000000ULL) << 7 : (pawns & 0x00000000FE000000ULL) >> 9) & ep;
+            const u64 epR = (white ? (pawns & 0x0000007F00000000ULL) << 9 : (pawns & 0x000000007F000000ULL) >> 7) & ep;
+            for (int side = 0; side < 2; side++)
+                if (const u64 x = side == 0 ? epL : epR) { const int to = LSB(x); out[n] = Move(color | P::Pawn | P::EnPassant, to + (side == 0 ? backL : backR), to, P::None); score[n] = out[n].mvvLva(); n++; seen++; }
+        }
+        nodes += seen - n;      // the captures left out one by one count as positions: each was evaluated
+        gen.next = first + n;
+        return first;
+    }
+
+    static inline void promotions(const Board& b, int from, int to, Move* out, int* score, int& n)
+    {
+        const int color = b.SideToMove == WHITE ? P::White : P::Black, target = b.getPiece(to);
+        for (int promotion : { P::QueenPromotion, P::RookPromotion, P::BishopPromotion, P::KnightPromotion })
+        {
+            out[n] = Move(color | P::Pawn | promotion, from, to, target);
+            score[n] = out[n].mvvLva();
+            n++;
+        }
+    }
+
     int evaluateQuiet(int ply, int alpha, int beta, MoveGen gen)
     {
         nodes++;
         const Board& current = positions[ply];
-        bool inCheck = current.isChecked(current.SideToMove);
-        //if inCheck we can't use standPat, need to escape check!
-        if (!inCheck)
-        {
-            int standPat = current.signedScore();
-            if (standPat >= beta) return beta;
-            if (standPat > alpha) alpha = standPat;
-        }
-        if (forcedCut(ply)) return current.signedScore();
+        if (!current.Safe && current.isChecked(current.SideToMove)) return evaluateEvasions(ply, alpha, beta, gen);
 
-        const u64 testMask = inCheck ? ~0ULL : current.legalityTestMask();
+        const int standPat = current.signedScore();
+        if (standPat >= beta) return beta;
+        if (standPat > alpha) alpha = standPat;
+        if (forcedCut(ply)) return standPat;
+
+        Board::CheckInfo ci;
+        current.checkInfo(ci);
+        Board::LeafView view(current, alpha);
+        const int first = leafCaptures(current, gen, view, ci);
+        const int end = gen.next;
+        if (first == end) return alpha;
+        const u64 testMask = current.legalityTestMask();
+        Board& nxt = positions[ply + 1];
+        for (int i = first; i < end; i++)
+        {
+            if (end - i > 1) pickBest(i, end);
+            const Move m = moves[i];
+            const bool noCheck = Board::givesNoCheck(m, ci);
+            if (alpha != view.alpha) { view.setAlpha(alpha); if (noCheck && view.captureAtMostAlpha(m)) { nodes++; continue; } }
+            if (!nxt.playQuiet(current, m, Board::needsTest(m, testMask))) continue;
+            nxt.Safe = noCheck;
+            const int s = -evaluateQuiet(ply + 1, -beta, -alpha, gen);
+            if (s >= beta) return beta;
+            if (s > alpha) alpha = s;
+        }
+        return alpha;
+    }
+
+    //in check there is no stand pat: every way out of check is searched
+    int evaluateEvasions(int ply, int alpha, int beta, MoveGen gen)
+    {
+        const Board& current = positions[ply];
+        if (forcedCut(ply)) return current.signedScore();
         Board& nxt = positions[ply + 1];
         bool movesPlayed = false;
-        const int first = gen.collectCaptures(current);
+        const u64 evade = current.evasionTargets();
+        const int first = gen.collectCaptures(current, evade);
         scoreCaptures(first, gen.next);
-        Board::CheckInfo ci;
-        if (!inCheck && first < gen.next) current.checkInfo(ci);
         for (int i = first; i < gen.next; i++)
         {
             pickBest(i, gen.next);
-            //the same shortcut as for the children of remaining == 1 nodes (see evaluate)
-            if (!inCheck && Board::isQuietLeafMove(moves[i], testMask, ci))
-            {
-                Evaluation e = current.Eval; e.update(moves[i]);
-                if (current.SideToMove * e.score <= alpha) { nodes++; continue; }
-                nxt.playLegal(current, moves[i], e, false);
-                movesPlayed = true;
-                int s = -evaluateQuiet(ply + 1, -beta, -alpha, gen);
-                if (s >= beta) return beta;
-                if (s > alpha) alpha = s;
-                continue;
-            }
-            if (nxt.playQuiet(current, moves[i], Board::needsTest(moves[i], testMask)))
-            {
-                movesPlayed = true;
-                int s = -evaluateQuiet(ply + 1, -beta, -alpha, gen);
-                if (s >= beta) return beta;
-                if (s > alpha) alpha = s;
-            }
+            if (!nxt.playQuiet(current, moves[i], true)) continue;
+            movesPlayed = true;
+            const int s = -evaluateQuiet(ply + 1, -beta, -alpha, gen);
+            if (s >= beta) return beta;
+            if (s > alpha) alpha = s;
         }
-        if (inCheck)
+        for (int i = gen.collectQuiets(current, evade); i < gen.next; i++)
         {
-            for (int i = gen.collectQuiets(current); i < gen.next; i++)
-            {
-                if (nxt.playQuiet(current, moves[i], true))
-                {
-                    movesPlayed = true;
-                    int s = -evaluateQuiet(ply + 1, -beta, -alpha, gen);
-                    if (s >= beta) return beta;
-                    if (s > alpha) alpha = s;
-                }
-            }
-            if (!movesPlayed) return Ev::checkmate(ply);
+            if (!nxt.playQuiet(current, moves[i], true)) continue;
+            movesPlayed = true;
+            const int s = -evaluateQuiet(ply + 1, -beta, -alpha, gen);
+            if (s >= beta) return beta;
+            if (s > alpha) alpha = s;
         }
+        if (!movesPlayed) return Ev::checkmate(ply);
         return alpha;
     }
 };
 
 // ------------------------------------------------------------------------------------------------
-//  Time control
+//  Time control. It only decides when the search stops - every completed iteration is exact all the same.
+//    go wtime/btime ...   a target time for the move and a hard limit, at which the running iteration is abandoned
+//    go movetime N        searches until N ms (minus the move overhead) are used
+//    go depth / nodes / infinite: no time limit
+//  Iterations of a full-width search grow by very different factors (see predictNext), so the next one is only
+//  started when it is expected to end in time. The hard limit catches the rest: Leorik's time control had none
+//  below the whole clock, and a single iteration that took far longer than expected could use up most of the game.
 // ------------------------------------------------------------------------------------------------
 class TimeControl
 {
-    static constexpr int BASE_MARGIN = 5;
-    static constexpr int BRANCHING_FACTOR_ESTIMATE = 5;
-    static constexpr int MAX_TIME_REMAINING = INT32_MAX / 3;
     using Clock = std::chrono::steady_clock;
-
-    int movesToGo = 1, increment = 0, margin = BASE_MARGIN, maxDepth = 0;
-    std::atomic<int> remaining{ MAX_TIME_REMAINING };
-    Clock::time_point t0 = Clock::now(), tN = Clock::now();
-
-    static int ms(Clock::duration d) { return (int)(1000.0 * std::chrono::duration<double>(d).count()); }
-
-    void reset()
-    {
-        movesToGo = 1; increment = 0; remaining = MAX_TIME_REMAINING;
-        t0 = tN = Clock::now(); margin = BASE_MARGIN;
-    }
+    static constexpr i64 NO_LIMIT = INT64_MAX / 4;
+    static constexpr int MAX_ITERATIONS = 128;
 
 public:
-    int elapsed() const { return ms(Clock::now() - t0); }
+    enum Mode { Unlimited, MoveTime, GameClock };
+
+    void goUnlimited(int maxDepthLimit, bool infiniteSearch) { begin(Unlimited, maxDepthLimit); infinite = infiniteSearch; }
+
+    void goMoveTime(int maxDepthLimit, int moveTimeMs, int overheadMs)
+    {
+        begin(MoveTime, maxDepthLimit);
+        hardUs.store(1000 * (i64)std::max(1, moveTimeMs - overheadMs));
+    }
+
+    // timeLeft, increment in ms; movesToGo = 0: no time control ahead (sudden death)
+    void goClock(int maxDepthLimit, int timeLeft, int increment, int movesToGo, int overheadMs)
+    {
+        begin(GameClock, maxDepthLimit);
+        const double left = std::max(1, timeLeft - overheadMs);      // what this move may use without losing on time
+        const int n = movesToGo > 0 ? movesToGo : std::max(1, Tune::MovesToGo);   // no "movestogo": plan for 40 more moves
+        //the target: an equal share of the time for the moves to go, never more than 80% of the clock
+        const double target = std::min((left + (n - 1) * (double)std::max(0, increment)) / n, 0.8 * left);
+        withIncrement = increment > 0;
+        optUs = (i64)(1000 * target);
+        hardUs.store((i64)(1000 * std::min(Tune::TimeHard / 100.0 * target, 0.8 * left)));
+    }
+
+    void stop() { stopped.store(true); hardUs.store(0); }   // makes canSearchDeeper() false and checkTimeBudget() true
+    bool isStopped() const { return stopped.load(); }
+    bool isInfinite() const { return infinite; }
+    Mode mode() const { return mode_; }
     int depthLimit() const { return maxDepth; }
-    int elapsedInterval() const { return ms(Clock::now() - tN); }
-    int timePerMove() const { return (remaining.load() + (movesToGo - 1) * increment) / movesToGo; }
-    void startInterval() { tN = Clock::now(); }
-    void stop() { remaining = 0; }   // makes canSearchDeeper() and checkTimeBudget() evaluate to 'false'/'true'
+    int elapsed() const { return (int)(elapsedUs() / 1000); }
+    i64 elapsedUs() const { return std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - t0).count(); }
 
-    void go(int maxDepthLimit, int timePerMoveMs)
+    //the running iteration has to be abandoned (polled by the main search thread every 256 nodes)
+    inline bool checkTimeBudget() const { return elapsedUs() >= hardUs.load(std::memory_order_relaxed); }
+
+    //iteration 'depth' was completed (by any thread)
+    void iterationDone(int depth) { if (depth > 0 && depth < MAX_ITERATIONS) doneUs[depth].store(elapsedUs(), std::memory_order_relaxed); }
+
+    //start iteration completedDepth + 1?
+    bool canSearchDeeper(int completedDepth) const
     {
-        reset();
-        maxDepth = maxDepthLimit;
-        remaining = std::min(timePerMoveMs, MAX_TIME_REMAINING);
-    }
-    void go(int maxDepthLimit, int time, int inc, int toGo)
-    {
-        reset();
-        maxDepth = maxDepthLimit;
-        remaining = std::min(time, MAX_TIME_REMAINING);
-        increment = inc;
-        movesToGo = std::max(1, toGo);
-    }
-
-    bool canSearchDeeper(int depth)
-    {
-        if (depth >= maxDepth) return false;
-        //estimate the branching factor, if only one move to go we yolo with a low estimate
-        int el = elapsed();
-        int multi = (movesToGo == 1) ? 1 : BRANCHING_FACTOR_ESTIMATE;
-        int estimate = multi * elapsedInterval();
-        int total = el + estimate;
-        int budget = timePerMove();
-        int rem = remaining.load();
-
-        //we use a dynamic margin based on the depth at least 10% of the time per move
-        margin = std::max(BASE_MARGIN * depth, budget / 10);
-
-        if (increment == 0 && total + margin > budget) return false;   // stay within the per-move budget
-        if (el + margin > budget) return false;                        // already exceeded the budget
-        if (total + margin > 2 * budget) return false;                 // shouldn't spend more than 2x the average
-        if (total + margin > rem) return false;                        // can't afford the estimate
-        return true;
+        if (stopped.load() || completedDepth >= maxDepth) return false;
+        if (mode_ == Unlimited) return true;
+        const i64 el = elapsedUs(), hard = hardUs.load();
+        if (el >= hard) return false;
+        if (mode_ == MoveTime) return true;   // the time is there to be used: even an unfinished iteration may find a better move
+        //game clock: the iteration has to be expected to end within the target - with an increment within twice the
+        //target, as long as the target is not used up yet (Leorik's rules, with a measured instead of a fixed estimate)
+        if (el >= optUs) return false;
+        const i64 limit = std::min(withIncrement ? optUs * Tune::TimeStart / 100 : optUs, hard);
+        return el + predictNext(completedDepth) <= limit;
     }
 
-    inline bool checkTimeBudget() const { return elapsed() > (remaining.load(std::memory_order_relaxed) - margin); }
+private:
+    Clock::time_point t0 = Clock::now();
+    Mode mode_ = Unlimited;
+    int maxDepth = 0;
+    bool infinite = false, withIncrement = false;
+    i64 optUs = NO_LIMIT;
+    std::atomic<i64> hardUs{ NO_LIMIT };
+    std::atomic<bool> stopped{ false };
+    std::atomic<i64> doneUs[MAX_ITERATIONS];        // when iteration d was completed (us since 'go')
+
+    void begin(Mode m, int maxDepthLimit)
+    {
+        t0 = Clock::now();
+        mode_ = m; maxDepth = maxDepthLimit; infinite = false; withIncrement = false; optUs = NO_LIMIT;
+        hardUs.store(NO_LIMIT); stopped.store(false);
+        for (auto& d : doneUs) d.store(0, std::memory_order_relaxed);
+    }
+
+    i64 iterationUs(int d) const { return doneUs[d].load(std::memory_order_relaxed) - (d > 1 ? doneUs[d - 1].load(std::memory_order_relaxed) : 0); }
+
+    //How long iteration depth + 1 will take. Alpha-beta trees grow unevenly: in many positions going from an odd to an
+    //even depth costs x7..14, from an even to an odd one only x1.4..2 (measured on the bench positions). The growth of
+    //the step of the same parity two iterations back predicts that far better than one constant factor.
+    i64 predictNext(int depth) const
+    {
+        const i64 last = std::max<i64>(iterationUs(depth), 100);
+        double growth = 5;                                      // Leorik's estimate, while too little has been measured
+        if (depth >= 3 && depth < MAX_ITERATIONS)
+        {
+            const i64 a = iterationUs(depth - 2), b = iterationUs(depth - 1);
+            if (a >= 500) growth = std::clamp((double)b / a, 1.5, 16.0);
+        }
+        return (i64)(growth * (double)last);
+    }
 };
 
 // ------------------------------------------------------------------------------------------------
@@ -2485,34 +2901,46 @@ public:
     static constexpr int MAX_THREADS = 256;
     static int defaultThreads() { return std::clamp((int)std::thread::hardware_concurrency() - 2, 1, MAX_THREADS); }
 
+    static constexpr int DEFAULT_MOVE_OVERHEAD = 10;   // ms
     int threads = defaultThreads();
+    int moveOverhead = DEFAULT_MOVE_OVERHEAD;         // UCI "Move Overhead": the time between the engine and the clock
     bool running = false;
 
     int sideToMove() const { return board.SideToMove; }
 
+    //(the C# original warmed up its JIT compiler with a 200 ms search here; native code doesn't need that, and a
+    //tournament that starts many engines at once loses that time on every core)
     void init()
     {
         running = true;
-        //warmup (fills caches, touches code paths)
-        g_silent = true;
+        TT::clearThreads = threads;
+        //room for a long game, so that nothing has to be allocated in the middle of one
+        history.reserve(1024); lastHistory.reserve(1024); gameHistory.keys.reserve(1024);
+        iterations.reserve(Searcher::MAX_PLY + 1); publishedPV.reserve(Searcher::MAX_PLY + 1);
+        mainThread = std::thread([this] { mainWorker(); });
         setupPosition(STARTING_POS_FEN);
-        go(Searcher::MAX_PLY, 200, INT64_MAX);
-        waitForSearch();
-        reset();
-        g_silent = false;
     }
 
-    void quit() { stop(); shutdownPool(); running = false; }
+    //Everything a search needs besides its parameters: made ahead of time, at 'isready', and not on the clock of the
+    //first move
+    void prepare()
+    {
+        while ((int)searchers.size() < threads) searchers.push_back(std::make_unique<Searcher>());
+        while ((int)pool.size() < threads - 1) { const int id = (int)pool.size() + 1; pool.emplace_back([this, id] { poolWorker(id); }); }
+    }
 
-    void reset() { stop(); TT::clear(); lastHistory.clear(); }
+    void quit() { stop(); shutdownPool(); shutdownMain(); running = false; }
+
+    void reset() { stop(); TT::newGame(); lastHistory.clear(); }
     bool setHash(int mb) { stop(); lastHistory.clear(); return TT::resize((size_t)std::max(1, mb)); }
-    void setThreads(int n) { stop(); threads = std::clamp(n, 1, MAX_THREADS); }
+    void setThreads(int n) { stop(); threads = std::clamp(n, 1, MAX_THREADS); TT::clearThreads = threads; }
 
     bool setupPosition(const std::string& fen)
     {
         stop();
         Board b;
         if (!boardFromFen(fen, b)) return false;
+        b.ZobristHash ^= TT::gameKey;     // (kept by every move played from here on)
         board = b;
         history.clear();
         history.push_back(board);
@@ -2530,29 +2958,35 @@ public:
         history.push_back(board);
     }
 
-    void go(int maxDepth, int maxTime, i64 maxNodes)
+    //no time limit (depth, nodes; 'infinite': the result is only reported after 'stop')
+    void goUnlimited(int maxDepth, i64 maxNodes, bool infinite = false)
     {
         stop();
-        time.go(maxDepth, maxTime);
+        time.goUnlimited(maxDepth, infinite);
         startSearch(maxNodes);
     }
-    void go(int maxTime, int increment, int movesToGo, int maxDepth, i64 maxNodes)
+    void goMoveTime(int moveTime, int maxDepth, i64 maxNodes)
     {
         stop();
-        time.go(maxDepth, maxTime, increment, movesToGo);
+        time.goMoveTime(maxDepth, moveTime, moveOverhead);
+        startSearch(maxNodes);
+    }
+    void goClock(int timeLeft, int increment, int movesToGo, int maxDepth, i64 maxNodes)
+    {
+        stop();
+        time.goClock(maxDepth, timeLeft, increment, movesToGo, moveOverhead);
         startSearch(maxNodes);
     }
 
     void stop()
     {
-        if (searching.joinable())
-        {
-            time.stop();          // causes the search thread to terminate
-            searching.join();
-        }
+        { std::lock_guard<std::mutex> lock(mainMutex); if (!searching) return; }
+        { std::lock_guard<std::mutex> lock(stopMutex); time.stop(); }             // the search ends as soon as it can
+        stopSignal.notify_all();
+        waitForSearch();
     }
 
-    void waitForSearch() { if (searching.joinable()) searching.join(); }
+    void waitForSearch() { std::unique_lock<std::mutex> lock(mainMutex); mainIdle.wait(lock, [this] { return !searching; }); }
 
     i64 totalNodes() const
     {
@@ -2601,7 +3035,39 @@ private:
     std::vector<std::unique_ptr<Searcher>> searchers;
     Searcher* mainSearch = nullptr;
     int helperCount = 0;                  // helpers (searchers[1..helperCount]) taking part in the current search
-    std::thread searching;
+    std::mutex stopMutex;
+    std::condition_variable stopSignal;
+
+    //The main search thread, which also watches the clock. It lives as long as the engine: a thread started for every
+    //move had to wait for a CPU first - up to 2.6 seconds on a busy PC, while the helpers searched on without a clock.
+    //All threads run at normal priority. Above it, the engine pushes the chess program off its CPU core; below it, the
+    //helpers get no CPU at all on a busy PC, and the end of the search waited for them.
+    std::thread mainThread;
+    std::mutex mainMutex;
+    std::condition_variable mainStart, mainIdle;
+    bool searching = false, mainQuit = false;
+    i64 searchNodes = INT64_MAX;          // node limit of the current search
+
+    void mainWorker()
+    {
+        std::unique_lock<std::mutex> lock(mainMutex);
+        while (true)
+        {
+            mainStart.wait(lock, [this] { return searching || mainQuit; });
+            if (mainQuit) return;
+            lock.unlock();
+            searchThread();
+            lock.lock();
+            searching = false;
+            mainIdle.notify_all();
+        }
+    }
+    void shutdownMain()
+    {
+        { std::lock_guard<std::mutex> lock(mainMutex); mainQuit = true; }
+        mainStart.notify_all();
+        if (mainThread.joinable()) mainThread.join();
+    }
     std::atomic<bool> stopHelpers{ false };
     i64 lastMainNodes = 0;
 
@@ -2625,6 +3091,7 @@ private:
             if (poolQuit) return;
             seen = poolGeneration;
             lock.unlock();
+            searchers[id]->reset(board, gameHistory, true);      // by the thread that uses it: in parallel, and in its caches
             helperSearch(*searchers[id]);
             lock.lock();
             if (--poolBusy == 0) poolIdle.notify_all();
@@ -2658,9 +3125,18 @@ private:
 
     void startSearch(i64 maxNodes)
     {
+        TT::ensure();
         iterations.clear();
         helperCount = 0;
         lastMainNodes = 0;
+        rootMoves = 0;
+        {
+            Move list[256];
+            MoveGen gen{ list, 0 };
+            gen.collectAll(board);
+            Board next;
+            for (int i = 0; i < gen.next; i++) if (next.play(board, list[i])) rootMoves++;
+        }
         //the positions of the game score as a draw when they come up again in the search. Results computed under
         //a different game history must not be reused for cutoffs: they could be different now.
         gameHistory.clear();
@@ -2668,32 +3144,24 @@ private:
         if (gameHistory.keys != lastHistory) { TT::newGeneration(); lastHistory = gameHistory.keys; }
 
         completedDepth = 0;
+        resultClosed = false;
         publishedScore = 0;
         publishedPV.clear();
         best = Move();
 
-        const bool parallel = threads > 1;
-        while ((int)searchers.size() < threads) searchers.push_back(std::make_unique<Searcher>());
+        prepare();
         mainSearch = searchers[0].get();
-        mainSearch->reset(board, gameHistory, parallel, maxNodes);
-        time.startInterval();
-        mainSearch->searchDeeper();
-        if (mainSearch->complete()) publish(*mainSearch);
-        else best = mainSearch->bestMove();
-
-        //helper threads: own search state, shared transposition table, same iteration as the main thread
+        searchNodes = maxNodes;
         stopHelpers = false;
-        for (int id = 1; id < threads; id++) searchers[id]->reset(board, gameHistory, parallel);
-        while ((int)pool.size() < threads - 1) { const int id = (int)pool.size() + 1; pool.emplace_back([this, id] { poolWorker(id); }); }
         {
             std::lock_guard<std::mutex> lock(poolMutex);
             helperCount = threads - 1;
             poolBusy = helperCount;
             poolGeneration++;
         }
+        { std::lock_guard<std::mutex> lock(mainMutex); searching = true; }
+        mainStart.notify_one();              // the main thread first: it watches the clock
         poolStart.notify_all();
-
-        searching = std::thread([this] { searchThread(); });
     }
 
     //Every thread searches the same iteration; the moves other threads are busy with are deferred (see Busy), so
@@ -2702,9 +3170,6 @@ private:
     //and all other threads abandon that iteration and continue with the next one.
     void helperSearch(Searcher& s)
     {
-#ifdef _WIN32
-        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
-#endif
         auto kill = [this, &s] { return stopHelpers.load(std::memory_order_relaxed) || completedDepth.load(std::memory_order_relaxed) >= s.depth; };
         while (!stopHelpers.load(std::memory_order_relaxed))
         {
@@ -2724,22 +3189,71 @@ private:
 
     void searchThread()
     {
-#ifdef _WIN32
-        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
-#endif
+        //the first iteration without any limit: there is always a move to play
+        mainSearch->reset(board, gameHistory, threads > 1, searchNodes);
+        mainSearch->searchDeeper();
+        if (mainSearch->complete()) publish(*mainSearch);
+        else { std::lock_guard<std::mutex> lock(resultMutex); if (best.isNull()) best = mainSearch->bestMove(); }
+
+
         auto kill = [this] { return time.checkTimeBudget() || completedDepth.load(std::memory_order_relaxed) >= mainSearch->depth; };
-        while (mainSearch && time.canSearchDeeper(completedDepth.load()))
+        while (mainSearch)
         {
-            time.startInterval();
-            adopt(*mainSearch);
+            adopt(*mainSearch);      // first: another thread may just have completed the last iteration allowed
+            if (!time.canSearchDeeper(mainSearch->depth) || decided()) break;
             mainSearch->searchDeeper(kill);
             if (mainSearch->complete()) publish(*mainSearch);
             else if (completedDepth.load() < mainSearch->depth) break;   // out of time, 'stop' or node limit
         }
-        //Done searching! Stop the helpers before reporting the result.
-        stopAllHelpers();
+        //Done searching! The result is final now and announced without waiting for the helpers: each of them notices
+        //within 256 nodes that it has to stop, but it needs a CPU for that first - on a busy PC that took seconds, with
+        //the clock running.
+        stopHelpers = true;
+        { std::lock_guard<std::mutex> lock(resultMutex); resultClosed = true; }     // an iteration completed too late is ignored
         lastMainNodes = mainSearch->nodes;
+        takeUnfinishedIteration();
+        if (time.isInfinite())       // 'go infinite': the result only after 'stop'
+        {
+            std::unique_lock<std::mutex> lock(stopMutex);
+            stopSignal.wait(lock, [this] { return time.isStopped(); });
+        }
         uciWrite("bestmove " + moveName(best));
+        stopAllHelpers();       // the next search uses their search states
+    }
+
+    //with a time limit: nothing a deeper iteration finds could change the move to play
+    bool decided()
+    {
+        if (time.mode() == TimeControl::Unlimited) return false;
+        std::lock_guard<std::mutex> lock(resultMutex);
+        const int d = completedDepth.load();
+        if (d == 0) return false;
+        if (time.mode() == TimeControl::GameClock && rootMoves == 1) return true;     // the only legal move
+        //a mate within the searched depth is the exact value of the game (every line of it ends inside the full-width
+        //part of the tree), so every deeper iteration reports the same score
+        return Ev::isCheckmate(publishedScore) && Ev::CheckmateScore - std::abs(publishedScore) <= d;
+    }
+
+    //The search stopped inside an iteration (time, 'stop' or node limit). Every root move that iteration finished has
+    //its exact score for that depth, and the first move it searched was the best move of the last completed one: a
+    //move that scored higher is the better move at the greater depth. The threads at the root share the best score
+    //they have found through the hash table (Searcher::publishLower), so it holds the best of all of them.
+    void takeUnfinishedIteration()
+    {
+        const int d = completedDepth.load() + 1;
+        if (d < 2 || d > time.depthLimit()) return;
+        int score; Move m;
+        if (!TT::getLower(board.ZobristHash, d, 0, score, m) || m.isNull() || m == best) return;
+        if (parseUciMove(board, moveName(m)) != m) return;   // a legal move of this position (not a hash collision)
+        best = m;
+        const int t = time.elapsed();
+        const i64 nodes = totalNodes();
+        std::string s = "info depth " + std::to_string(d) + " score ";
+        if (Ev::isCheckmate(score)) s += "mate " + std::to_string((score > 0 ? 1 : -1) * Ev::mateDistance(score));
+        else s += "cp " + std::to_string(score);
+        s += " lowerbound nodes " + std::to_string(nodes) + " nps " + std::to_string((i64)(nodes / (std::max(1, t) / 1000.0))) +
+             " time " + std::to_string(t) + " pv " + moveName(m);
+        uciWrite(s);
     }
 
     // ---- results
@@ -2747,12 +3261,15 @@ private:
     std::atomic<int> completedDepth{ 0 };   // deepest iteration completed by any thread
     int publishedScore = 0;                 // its score (white's point of view)
     std::vector<Move> publishedPV;
+    int rootMoves = 0;                      // legal moves in the root position
+    bool resultClosed = false;              // the search is over, its result announced (or about to be)
 
     //a thread completed iteration s.depth: the first one to do so reports it
     void publish(Searcher& s)
     {
         std::lock_guard<std::mutex> lock(resultMutex);
-        if (s.depth <= completedDepth.load()) return;
+        if (resultClosed || s.depth <= completedDepth.load()) return;
+        time.iterationDone(s.depth);
         publishedPV = s.principalVariation();
         publishedScore = s.score;
         if (!publishedPV.empty()) best = publishedPV[0];
@@ -2770,17 +3287,24 @@ private:
 
     void report(int depth)
     {
-        //extend the PV with moves from the transposition table
+        //the PV, extended with moves from the transposition table. It ends at a repetition: the game would end in a draw
+        //there (GUIs and tournament managers object to a PV that continues after it). Only the line shown is cut.
         Board position = board;
-        std::vector<Move> full = publishedPV;
-        for (const Move& m : publishedPV) { Board nx; if (!nx.play(position, m)) break; position = nx; }
-        Move m;
-        while ((int)full.size() < depth && TT::getBestMove(position, m))
+        std::vector<u64> seen = historyHashes();
+        std::vector<Move> full;
+        auto extend = [&](const Move& mv)
         {
             Board nx;
-            if (!nx.play(position, m)) break;
-            position = nx; full.push_back(m);
-        }
+            if (!nx.play(position, mv)) return false;
+            position = nx; full.push_back(mv);
+            if (std::find(seen.begin(), seen.end(), nx.ZobristHash) != seen.end()) return false;
+            seen.push_back(nx.ZobristHash);
+            return true;
+        };
+        bool open = true;
+        for (const Move& mv : publishedPV) if (!(open = extend(mv))) break;
+        Move m;
+        while (open && (int)full.size() < depth && TT::getBestMove(position, m) && MoveGen::fits(position, m)) open = extend(m);
 
         int t = time.elapsed();
         i64 nodes = totalNodes();
@@ -2835,29 +3359,33 @@ static void uciPosition(const std::vector<std::string>& tokens)
         if (tokens[i] == "moves") { for (size_t j = i + 1; j < tokens.size(); j++) g_engine->play(tokens[j]); break; }
 }
 
+//the hash table is allocated when it is first needed (see TT::ensure)
+static void ensureHash()
+{
+    if (TT::ensure()) uciWrite("info string Hash " + std::to_string(TT::sizeMB()) + " MB, large pages " + (TT::largePages ? "yes" : "no"));
+}
+
 static void uciGo(const std::vector<std::string>& tokens)
 {
-    int maxDepth = Searcher::MAX_PLY, maxTime = INT32_MAX, movesToGo = 40;
+    ensureHash();
+    int maxDepth = Searcher::MAX_PLY, moveTime = 0, movesToGo = 0;
     i64 maxNodes = INT64_MAX;
     tokenValue(tokens, "depth", maxDepth);
-    tokenValue(tokens, "movetime", maxTime);
+    tokenValue(tokens, "movetime", moveTime);
     tokenValue(tokens, "nodes", maxNodes);
     tokenValue(tokens, "movestogo", movesToGo);
     maxDepth = std::clamp(maxDepth, 1, Searcher::MAX_PLY);
+    const bool infinite = std::find(tokens.begin(), tokens.end(), "infinite") != tokens.end();
 
+    const bool white = g_engine->sideToMove() == WHITE;
     int time = 0, inc = 0;
-    if (g_engine->sideToMove() == WHITE && tokenValue(tokens, "wtime", time))
+    if (!infinite && tokenValue(tokens, white ? "wtime" : "btime", time))
     {
-        tokenValue(tokens, "winc", inc);
-        g_engine->go(time, inc, movesToGo, maxDepth, maxNodes);
+        tokenValue(tokens, white ? "winc" : "binc", inc);
+        g_engine->goClock(time, inc, movesToGo, maxDepth, maxNodes);
     }
-    else if (g_engine->sideToMove() == BLACK && tokenValue(tokens, "btime", time))
-    {
-        tokenValue(tokens, "binc", inc);
-        g_engine->go(time, inc, movesToGo, maxDepth, maxNodes);
-    }
-    else //searching infinite within optional constraints
-        g_engine->go(maxDepth, maxTime, maxNodes);
+    else if (!infinite && moveTime > 0) g_engine->goMoveTime(moveTime, maxDepth, maxNodes);
+    else g_engine->goUnlimited(maxDepth, maxNodes, infinite);   // depth / nodes / infinite
 }
 
 static void uciSetOption(const std::vector<std::string>& tokens)
@@ -2874,10 +3402,15 @@ static void uciSetOption(const std::vector<std::string>& tokens)
     if (name == "hash")
     {
         int mb = std::atoi(value.c_str());
-        if (!g_engine->setHash(mb)) uciWrite("info string not enough memory for a " + std::to_string(mb) + " MB hash table, keeping the old one");
-        else uciWrite("info string Hash " + std::to_string((TT::bucketCount * sizeof(TT::Bucket)) >> 20) + " MB, large pages " + (TT::largePages ? "yes" : "no"));
+        if (!g_engine->setHash(mb))
+        {
+            uciWrite("info string not enough memory for a " + std::to_string(mb) + " MB hash table");
+            ensureHash();   // the old size again, or something smaller
+        }
+        else uciWrite("info string Hash " + std::to_string(TT::sizeMB()) + " MB, large pages " + (TT::largePages ? "yes" : "no"));
     }
     else if (name == "threads") g_engine->setThreads(std::atoi(value.c_str()));
+    else if (name == "move overhead") g_engine->moveOverhead = std::clamp(std::atoi(value.c_str()), 0, 5000);
     else if (name == "clear hash") g_engine->reset();
 #ifdef CHESSICAL_TUNE
     else if (name == "t_sq1") Tune::SortQuiets1 = std::atoi(value.c_str());
@@ -2888,13 +3421,18 @@ static void uciSetOption(const std::vector<std::string>& tokens)
     else if (name == "t_share") Tune::ShareAlpha = std::atoi(value.c_str());
     else if (name == "t_etc") Tune::ETCDepth = std::atoi(value.c_str());
     else if (name == "t_ttmin") Tune::TTMinDepth = std::atoi(value.c_str());
-    else if (name == "t_bulk") Tune::BulkLeaf = std::atoi(value.c_str());
     else if (name == "t_early") Tune::EarlyPrefetch = std::atoi(value.c_str());
     else if (name == "t_ahead") Tune::PrefetchAhead = std::clamp(std::atoi(value.c_str()), 1, 2);
     else if (name == "t_grand") Tune::Grandchild = std::atoi(value.c_str());
     else if (name == "t_pregen") Tune::Pregenerate = std::atoi(value.c_str());
     else if (name == "t_asp") Tune::Aspiration = std::atoi(value.c_str());
     else if (name == "t_hcap") Tune::HistoryCap = std::atoi(value.c_str());
+    else if (name == "t_sqmin") Tune::SortMinDepth = std::atoi(value.c_str());
+    else if (name == "t_hmin") Tune::HistMinDepth = std::atoi(value.c_str());
+    else if (name == "t_see") Tune::SeeDepth = std::atoi(value.c_str());
+    else if (name == "t_mtg") Tune::MovesToGo = std::max(1, std::atoi(value.c_str()));
+    else if (name == "t_start") Tune::TimeStart = std::max(100, std::atoi(value.c_str()));
+    else if (name == "t_hard") Tune::TimeHard = std::max(100, std::atoi(value.c_str()));
 #endif
 }
 
@@ -3130,7 +3668,7 @@ static void verify(int depth, int minimaxDepth, bool keepHash, int first, int co
         if (!keepHash) g_engine->reset();
         uciPosition(split(std::string("position ") + spec));
         auto t0 = Clock::now();
-        g_engine->go(depth, INT32_MAX, INT64_MAX);
+        g_engine->goUnlimited(depth, INT64_MAX);
         g_engine->waitForSearch();
         engineSec += std::chrono::duration<double>(Clock::now() - t0).count();
         engineNodes += g_engine->totalNodes();
@@ -3188,7 +3726,7 @@ static void bench(int depth, bool all)
     {
         g_engine->reset();
         uciPosition(split("position " + spec));
-        g_engine->go(depth, INT32_MAX, INT64_MAX);
+        g_engine->goUnlimited(depth, INT64_MAX);
         g_engine->waitForSearch();
         nodes += g_engine->totalNodes(); ms += g_engine->elapsedMs();
     }
@@ -3209,10 +3747,10 @@ int run(const char* arch)
     Ev::init();
 
 #ifdef _WIN32
-    //Windows 11 may treat a background child process as 'efficiency mode' and park it on the E-cores. Prevent that.
-    SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS);
-    //...and opt out of power throttling (EcoQoS): otherwise Windows may still run the engine on E-cores at low clocks
-    //whenever the chess GUI is not the foreground window. Looked up at run time: the call does not exist before Windows 8.
+    //Windows 11 runs programs in the background in 'efficiency mode' (EcoQoS): on the E-cores and at low clocks, whenever
+    //the chess GUI is not the foreground window. Opt out of that. (Looked up at run time: the call does not exist before
+    //Windows 8.) The priority stays normal: 1.0 ran at high priority, and then the engine pushed the program that runs it
+    //off its CPU core - the clock of a tournament manager started only when the engine had finished thinking.
     {
         struct ThrottlingState { ULONG Version, ControlMask, StateMask; };
         using SetInfoFn = BOOL(WINAPI*)(HANDLE, int, LPVOID, DWORD);
@@ -3224,16 +3762,16 @@ int run(const char* arch)
         }
     }
 #endif
-    if (!TT::resize(TT::DEFAULT_SIZE_MB)) TT::resize(64);   // low on memory: fall back to something small instead of crashing
-
+    //(the hash table is allocated later, when it is first needed: after the GUI has set the Hash option)
     std::printf("%s [%s]\n", NAME_VERSION, g_arch);
-    std::printf("info string Hash %d MB, large pages %s\n", (int)((TT::bucketCount * sizeof(TT::Bucket)) >> 20), TT::largePages ? "yes" : "no");
     std::fflush(stdout);
     g_engine->init();
 
     std::string line;
     while (g_engine->running && std::getline(std::cin, line))
     {
+        //a UTF-8 byte order mark: some shells put one in front of what they pipe into a program
+        if (line.size() >= 3 && (unsigned char)line[0] == 0xEF && (unsigned char)line[1] == 0xBB && (unsigned char)line[2] == 0xBF) line.erase(0, 3);
         std::vector<std::string> tokens = split(line);
         if (tokens.empty()) continue;
         const std::string& cmd = tokens[0];
@@ -3241,12 +3779,18 @@ int run(const char* arch)
         {
             uciWrite(std::string("id name ") + NAME_VERSION + " [" + g_arch + "]");
             uciWrite(std::string("id author ") + AUTHOR);
-            uciWrite("option name Hash type spin default " + std::to_string(TT::DEFAULT_SIZE_MB) + " min 1 max " + std::to_string(TT::MAX_SIZE_MB));
+            uciWrite("option name Hash type spin default " + std::to_string(TT::defaultMB()) + " min 1 max " + std::to_string(TT::MAX_SIZE_MB));
             uciWrite("option name Threads type spin default " + std::to_string(Engine::defaultThreads()) + " min 1 max " + std::to_string(Engine::MAX_THREADS));
+            uciWrite("option name Move Overhead type spin default " + std::to_string(Engine::DEFAULT_MOVE_OVERHEAD) + " min 0 max 5000");
             uciWrite("option name Clear Hash type button");
+#ifdef CHESSICAL_TUNE
+            uciWrite("option name t_mtg type spin default " + std::to_string(Tune::MovesToGo) + " min 1 max 1000");
+            uciWrite("option name t_start type spin default " + std::to_string(Tune::TimeStart) + " min 100 max 1000");
+            uciWrite("option name t_hard type spin default " + std::to_string(Tune::TimeHard) + " min 100 max 1000");
+#endif
             uciWrite("uciok");
         }
-        else if (cmd == "isready") uciWrite("readyok");
+        else if (cmd == "isready") { ensureHash(); g_engine->prepare(); uciWrite("readyok"); }
         else if (cmd == "wait") g_engine->waitForSearch();   // scripting: block until the running search is done
         else if (cmd == "position") uciPosition(tokens);
         else if (cmd == "go") uciGo(tokens);
@@ -3257,11 +3801,13 @@ int run(const char* arch)
         else if (cmd == "perft") { int d = 5; if (tokens.size() > 1) d = std::max(1, std::atoi(tokens[1].c_str())); g_engine->perft(d); }
         else if (cmd == "bench")
         {
+            ensureHash();
             int d = 11; if (tokens.size() > 1) d = std::max(1, std::atoi(tokens[1].c_str()));
             bench(d, tokens.size() > 2 && tokens[2] == "all");
         }
         else if (cmd == "verify")
         {
+            ensureHash();
             int d = 6, m = 3, keep = 0;
             if (tokens.size() > 1) d = std::max(1, std::atoi(tokens[1].c_str()));
             if (tokens.size() > 2) m = std::atoi(tokens[2].c_str());
