@@ -171,6 +171,7 @@
 #define CHESSICAL_BODY 1
 
 extern const char CHESSICAL_NETWORK[];      // the evaluation network as text, at the end of this file
+extern const char CHESSICAL_STRONG_NETWORK[];   // that of strong mode, as text; empty: there is none
 
 #if defined(__x86_64__) && defined(__GNUC__) && !defined(__clang__)
 #include <immintrin.h>
@@ -864,6 +865,53 @@ namespace Big
         for (size_t i = 0; ok && i < outs; i++) ok = std::abs((int)(&Output[0][0][0])[i]) <= Ev::MaxOutput;    // (a weight times a neuron has to fit into 16 bits)
         Multiplier = head[4]; Shift = head[5];
         return ready = ok;
+    }
+
+    //reads the network from the text at the end of this file, in the format of Ev::readNetwork. The rows of the areas after the
+    //first one hold the difference to the first. False: there is none, or it isn't of this shape
+    static bool readNetwork(const char* text)
+    {
+        if (!*text) return false;
+        u64 buffer = 0;             // the next bits, the first of them on top
+        int have = 0;
+        auto take = [&](int bits) -> u32
+        {
+            for (; have <= 56 && *text; have += 6)
+            {
+                const char c = *text++;
+                const u64 d = c >= 'A' && c <= 'Z' ? c - 'A' : c >= 'a' && c <= 'z' ? c - 'a' + 26 : c >= '0' && c <= '9' ? c - '0' + 52 : c == '+' ? 62 : 63;
+                buffer |= d << (58 - have);
+            }
+            const u32 v = bits ? (u32)(buffer >> (64 - bits)) : 0;
+            buffer <<= bits; have -= bits;
+            return v;
+        };
+        auto row = [&](auto&& put, int count)
+        {
+            const int k = (int)take(4);
+            for (int i = 0; i < count; i++)
+            {
+                take(0);                                    // fills the buffer: a number has 44 bits at most
+                const int ones = std::countl_one(buffer);
+                u32 z;
+                if (ones < 20) { take(ones + 1); z = ((u32)ones << k) | take(k); }
+                else { take(20); z = take(24); }
+                put(i, (z & 1) ? -(int)(z >> 1) - 1 : (int)(z >> 1));
+            }
+        };
+        int head[5];
+        row([&](int i, int v) { head[i] = v; }, 5);
+        if (head[0] != Hidden || head[1] != Areas || head[2] != Sets) return false;
+        Multiplier = head[3]; Shift = head[4];
+        row([&](int i, int v) { KingArea[i] = (u8)v; }, 64);
+        for (int a = 0; a < Areas; a++)
+            for (int f = 0; f < 12 * 64; f++) row([&](int i, int v) { Features[a][f][i] = (int16_t)(v + (a ? Features[0][f][i] : 0)); }, Hidden);
+        row([&](int i, int v) { Bias[i] = (int16_t)v; }, Hidden);
+        for (int o = 0; o < 2 * Sets; o++) row([&](int i, int v) { Output[o >> 1][o & 1][i] = (int16_t)v; }, Hidden);
+        int half[2 * Sets];
+        row([&](int i, int v) { half[i] = v; }, 2 * Sets);
+        for (int i = 0; i < Sets; i++) OutputBias[i] = half[2 * i] * 65536 + half[2 * i + 1] + 32768;
+        return ready = true;
     }
 
     inline int evaluate(const int16_t* us, const int16_t* them, int set)
@@ -5260,6 +5308,7 @@ int run(const char* arch)
     }
 #endif
     if (!network) { std::printf("info string the network doesn't have %d neurons\n", Ev::Hidden); return 1; }
+    Big::readNetwork(CHESSICAL_STRONG_NETWORK);
 #ifdef CHESSICAL_NETFILE   // builds for experiments: strong mode's network from a file
     if (const char* file = std::getenv("CHESSICAL_STRONG_NET")) if (!Big::load(file)) { std::printf("info string %s doesn't fit\n", file); return 1; }
 #endif
@@ -7084,4 +7133,10 @@ extern const char CHESSICAL_NETWORK[] =
 "sUlcL0IYqqVaWzIRDnVOpV5kMkdv290L0ofIZZ2LbGhLzxqQ3C5KYzoQdUEClqWpqEohUtUsTP5IF6FTKc+b8iDzqdPDcic9sCTqU1K0uRKIlPgjfUpdNaWJStKkvwamRIOdMEFC5vkOxil+g+yJR0"
 "rVElSY4DnhYiZLY+w7E-0KghS86nKcxakqYdSlLU2r6D1nZoZYmBCZJlQKd2padth1a5X+CON1P8UEbYoVImcpblrUyaBJ1nrmYiKM6Ysx6knxHO2Fvxfm8cEikwQjchrIqDqiREk8XUtTLEHOhMMK"
 "WJcdyWJgS49EMP3vi1rnO+KX2nRUl8k1Z5lXQqUlLkOiWH--+FMz4";
+
+// ------------------------------------------------------------------------------------------------
+//  The network of strong mode (format: Big::readNetwork), written by tools/embed.py
+// ------------------------------------------------------------------------------------------------
+extern const char CHESSICAL_STRONG_NETWORK[] =
+"";
 #endif
