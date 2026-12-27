@@ -342,7 +342,7 @@ namespace Tune
     X(CorrPawn, 56) X(CorrPieces, 48) X(CorrMinor, 32) X(CorrCont, 40) X(OrderCheck, 60) X(OrderThreat, 100) \
     X(OrderKiller, 600) X(OrderKiller2, 500) X(OrderCounter, 400) X(OrderVictim, 64) X(HistMain, 64) X(HistCont1, 64) X(HistCont2, 64) X(HistCont4, 32) \
     X(Repeat, 0) X(Threefold, 0) X(BlendMain, 0) X(BlendQuiet, 0) X(BlendRfp, 33) X(SeeHist, 0) X(FutHist, 0) X(SmallProb, 1000) \
-    X(QNew, 1) X(QMoves, 99) X(DeltaNew, 150) X(FutSoft, 1) X(Smp, 0) X(Hindsight, 1) X(AlphaDepth, 1) X(TTCutNode, 1) X(Delta, 30) X(DeltaBig, 150) X(QSee, 0) X(Window, 14) \
+    X(QNew, 1) X(QCeiling, 1) X(QNeed, 0) X(QChecks, 1) X(QOrder, 0) X(DeltaNew, 150) X(FutSoft, 1) X(Smp, 0) X(Hindsight, 1) X(AlphaDepth, 1) X(TTCutNode, 1) X(Delta, 30) X(DeltaBig, 150) X(QSee, 0) X(Window, 14) \
     X(TimeDiv, 24) X(TimeInc, 75) X(TimeSoft, 70) X(TimeMost, 300) X(TimeEarly, 100) X(TimeStable, 160) X(TimeStep, 19) X(TimeNodes, 180) X(TimeShare, 110) X(TimeFall, 0) X(TimeFallNow, 0)
 #define X(name, value) CHESSICAL_TUNABLE S_##name = value;
     CHESSICAL_STRONG_TUNABLES(X)
@@ -3351,6 +3351,7 @@ public:
         struct Ply
         {
             int eval = 0, halfmoves = 0, cont = NO_PIECE, pvLength = 0, cutoffs = 0, reduced = 0;
+            int judged = -32768;                // the evaluation, if the node before has asked for it already (else TT::NO_EVAL)
             bool ttPv = false, inCheck = false;
             u64 threats = 0;                    // the squares the opponent attacks
             u64 lesser[3] = {};                 // ... with a piece worth less than a knight or bishop, a rook, a queen
@@ -3623,6 +3624,8 @@ private:
         const Board& current = positions[ply];
         const bool pv = beta - alpha > 1;
         if (pv) strongState->ply[ply].pvLength = 0;
+        const int judged = strongState->ply[ply].judged;
+        strongState->ply[ply].judged = TT::NO_EVAL;
         nodes++;
         if (forcedCut(ply)) return strongRaw(ply);
         if (strongDraw(ply)) return drawScore();
@@ -3670,7 +3673,7 @@ private:
         }
         else
         {
-            raw = hit && tt.eval != TT::NO_EVAL ? tt.eval : strongRaw(ply);
+            raw = judged != TT::NO_EVAL ? judged : hit && tt.eval != TT::NO_EVAL ? tt.eval : strongRaw(ply);
             const int correction = strongCorrection(ply);
             best = corrected(ply, raw, correction);
             const int stand = best;
@@ -3684,40 +3687,47 @@ private:
             if (best > alpha) alpha = best;
             if (Tune::S_QNew)
             {
-                //Captures of pieces that can't lift the evaluation to alpha, even with a margin, are left out. 'ceiling' is what they
-                //could reach: this node's score isn't certain to be lower than that, so it never says so
+                //Captures that can't matter are left out in two steps. First those of pieces that can't lift the evaluation to alpha,
+                //even with a margin. Then, once a capture is played, the position after it is judged before anything else is done:
+                //the opponent can stand pat there, so a capture that leads to an evaluation <= alpha changes nothing. 'ceiling' is
+                //what the captures left out could reach
                 const u64 enemy = current.SideToMove == WHITE ? current.Black : current.White;
                 const int need = alpha - stand - Tune::S_DeltaNew;
-                int ceiling = best, searched = 0;
+                int ceiling = best;
+                Board::CheckInfo ci;
+                current.checkInfo(ci);
                 u64 victims = enemy;
                 for (int t = P::Pawn >> 2; t <= P::Queen >> 2; t++)
-                    if (SeeValue[t] <= need) if (const u64 x = enemy & current.BB[t + 1]) { victims &= ~x; ceiling = std::max(ceiling, alpha - need + SeeValue[t]); }
+                    if (SeeValue[t] <= need) if (const u64 x = enemy & current.BB[t + 1]) { victims &= ~x; ceiling = std::max(ceiling, stand + Tune::S_DeltaNew + SeeValue[t]); }
+                if (Tune::S_QChecks) victims |= ci.discovered ? enemy : enemy & (ci.checkSquares[P::Pawn >> 2] | ci.checkSquares[P::Knight >> 2] | ci.checkSquares[P::Bishop >> 2] | ci.checkSquares[P::Rook >> 2]);
                 const int first = gen.collectCaptures(current, victims, victims), end = gen.next;
                 if (first < end)
                 {
-                    Board::CheckInfo ci;
-                    current.checkInfo(ci);
                     const u64 testMask = current.legalityTestMask();
-                    const Move previous = ply > 0 ? played[ply - 1] : Move();
-                    for (int i = first; i < end; i++) scores[i] = SeeValue[moves[i].target >> 2] * Tune::S_OrderVictim / 4 + captureHistory(moves[i]) + (moves[i].flags >= P::KnightPromotion ? ((moves[i].flags & 0xE0) == 160 ? 20000 : -60000) : 0);
+                    if (Tune::S_QOrder) for (int i = first; i < end; i++) scores[i] = SeeValue[moves[i].target >> 2] * Tune::S_OrderVictim / 4 + captureHistory(moves[i]) + (moves[i].flags >= P::KnightPromotion ? ((moves[i].flags & 0xE0) == 160 ? 20000 : -60000) : 0);
+                    else scoreCaptures(first, end);
                     for (int i = first; i < end; i++)
                     {
                         pickBest(i, end);
                         const Move m = moves[i];
-                        const bool promotion = m.flags >= P::KnightPromotion;
-                        if (promotion && (m.flags & 0xE0) != 160) break;                        // (they come last)
-                        if (searched >= Tune::S_QMoves && !promotion && m.to != previous.to) continue;
-                        if (!seeAtLeast(current, m, std::max(Tune::S_QSee, need))) { if (need > Tune::S_QSee) ceiling = std::max(ceiling, std::min(alpha, stand + Tune::S_DeltaNew)); continue; }
+                        if (m.flags >= P::KnightPromotion && (m.flags & 0xE0) != 160) continue;
+                        const int least = Tune::S_QNeed ? std::max(Tune::S_QSee, need) : Tune::S_QSee;
+                        if (!seeAtLeast(current, m, least)) { if (least > Tune::S_QSee) ceiling = std::max(ceiling, std::min(alpha, stand + Tune::S_DeltaNew)); continue; }
                         if (!nxt.playSearch(current, m, Board::needsTest(m, testMask), true)) continue;
                         nxt.Safe = Board::givesNoCheck(m, ci);
-                        searched++;
+                        if (nxt.Safe)
+                        {
+                            const int theirs = strongRaw(ply + 1), after = correction + Tune::S_Delta - theirs;
+                            if (after <= alpha) { ceiling = std::max(ceiling, after); continue; }
+                            strongState->ply[ply + 1].judged = theirs;
+                        }
                         strongPlayed(ply, m);
                         const int s = -strongQuiet(ply + 1, -beta, -alpha, gen);
                         if (searchStopped()) return 0;
                         if (s > best) { best = s; if (s > alpha) { alpha = s; bestMove = m; if (pv) strongPV(ply, m); if (s >= beta) break; } }
                     }
                 }
-                if (best <= alpha0) best = std::max(best, std::min(ceiling, alpha0));
+                if (Tune::S_QCeiling && best <= alpha0) best = std::max(best, std::min(ceiling, alpha0));
                 TT::strongStore(current.ZobristHash, 0, ply, best >= beta ? TT::GreaterOrEqual : best > alpha0 ? TT::Exact : TT::LessOrEqual, best, raw, pv, bestMove);
                 return best;
             }
