@@ -3698,7 +3698,7 @@ private:
                 current.checkInfo(ci);
                 u64 victims = enemy;
                 for (int t = P::Pawn >> 2; t <= P::Queen >> 2; t++)
-                    if (SeeValue[t] <= need) if (const u64 x = enemy & current.BB[t + 1]) { victims &= ~x; ceiling = std::max(ceiling, stand + Tune::S_DeltaNew + SeeValue[t]); }
+                    if (MostGain[t] <= need) if (const u64 x = enemy & current.BB[t + 1]) { victims &= ~x; ceiling = std::max(ceiling, stand + Tune::S_DeltaNew + MostGain[t]); }
                 if (Tune::S_QChecks) victims |= ci.discovered ? enemy : enemy & (ci.checkSquares[P::Pawn >> 2] | ci.checkSquares[P::Knight >> 2] | ci.checkSquares[P::Bishop >> 2] | ci.checkSquares[P::Rook >> 2]);
                 const int first = gen.collectCaptures(current, victims, victims), end = gen.next;
                 if (first < end)
@@ -4130,6 +4130,7 @@ private:
 
     static constexpr int NO_EVAL = 1 << 20;
     static constexpr int SeeValue[8] = { 0, 100, 320, 330, 500, 900, 0, 0 };
+    static constexpr int MostGain[8] = { 0, 160, 400, 420, 580, 1130, 0, 0 };      // what taking a piece can add to the evaluation, on a good day
     i64 rootNodes[64 * 64] = {};
 
     //one iteration of the selective search, with a window around the last score that widens until the score is inside
