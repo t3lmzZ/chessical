@@ -4,12 +4,13 @@
 //   g++ -std=c++20 -O2 -DNDEBUG -DCHESSICAL_DEV -pthread arena.cpp -o arena          (Windows: add -static)
 //
 //   arena match -A <engine> [-o Name=Value ...] -B <engine> [-o Name=Value ...] [-tc ms] [-inc ms] [-mt ms per move] [-nodes n]
-//               [-n pairs] [-c games at once] [-seed n] [-sec limit]
+//               [-n pairs] [-c games at once] [-seed n] [-sec limit] [-games file]
 //       every opening (8 or 9 random moves, about equal) is played twice with colors reversed; the error margin comes from
-//       the pairs
-//   arena spsa <engine> <file> <iterations> <seconds> <seed> <tc ms> <inc ms> <games at once> [rate, normally 0.002]
+//       the pairs. With -games the games and their scores are appended to a file as training data (format: selfplay.cpp)
+//   arena spsa <engine> <file> <iterations> <seconds> <seed> <tc ms> <inc ms> <games at once> [rate, normally 0.002] [games file]
 //       the file holds "iter <n>" and lines "<option> <value> <min> <max> <step>"; it is updated as the tuning goes on, so a run
-//       can be stopped and continued. The engine has to be built with -DCHESSICAL_TUNE
+//       can be stopped and continued. The engine has to be built with -DCHESSICAL_TUNE. tc 0: the increment is the number of
+//       nodes per move
 #define main chessical_main
 #define CHESSICAL_LEVEL 1
 #include "../chessical.cpp"
@@ -113,14 +114,16 @@ static std::string randomOpening(u64 seed)
 }
 
 struct Stats { double depth[2] = {}; i64 moves[2] = {}; };
-// 2: white wins, 1: draw, 0: black wins
-static int playGame(Process& white, Process& black, const std::string& opening, bool whiteIsA, Stats& stats)
+struct Written { uint16_t move; int16_t score; };
+static FILE* gamesFile = nullptr;
+// 2: white wins, 1: draw, 0: black wins; + 4: the game ended by a failure
+static int playMoves(Process& white, Process& black, const std::string& opening, bool whiteIsA, Stats& stats, std::vector<Written>& record)
 {
     Board b; boardFromFen(STARTING_POS_FEN, b);
     std::vector<u64> seen{ b.ZobristHash };
     std::string moves; int half = 0;
     auto play = [&](const Move& m) { Board x; x.play(b, m); b = x; half = m.isQuiet() && (m.flags & P::TypeMask) != P::Pawn ? half + 1 : 0; seen.push_back(b.ZobristHash); moves += " " + moveName(m); };
-    { std::istringstream ss(opening); std::string t; while (ss >> t) play(parseUciMove(b, t)); }
+    { std::istringstream ss(opening); std::string t; while (ss >> t) { const Move m = parseUciMove(b, t); record.push_back({ (uint16_t)TT::move16(m), 32767 }); play(m); } }
     double clock[2] = { (double)tcMs, (double)tcMs };
     for (Process* p : { &white, &black }) { p->send("ucinewgame"); p->send("isready"); p->wait("readyok"); }
     int won = 0, level = 0;
@@ -158,12 +161,12 @@ static int playGame(Process& white, Process& black, const std::string& opening, 
         if (m.isNull() || std::find(list.begin(), list.end(), m) == list.end())
         {
             failures[side]++; std::fprintf(stderr, "no legal move from %c: '%s' after%s\n", 'A' + side, l.c_str(), moves.c_str());
-            return w ? 0 : 2;
+            return w ? 4 : 6;
         }
         if (!moveMs && !moveNodes)
         {
             double& c = clock[w ? 0 : 1]; c -= ms;
-            if (c < -50) { failures[side]++; std::fprintf(stderr, "%c lost on time (%.0f ms)\n", 'A' + side, c); return w ? 0 : 2; }
+            if (c < -50) { failures[side]++; std::fprintf(stderr, "%c lost on time (%.0f ms)\n", 'A' + side, c); return w ? 4 : 6; }
             c = std::max(c, 1.0) + incMs;
         }
         stats.depth[side] += depth; stats.moves[side]++;
@@ -173,10 +176,25 @@ static int playGame(Process& white, Process& black, const std::string& opening, 
         if (won <= -6) return 0;
         level = ply > 70 && std::abs(score) <= 8 ? level + 1 : 0;
         if (level >= 12) return 1;
+        record.push_back({ (uint16_t)TT::move16(m), (int16_t)std::clamp(score, -9000, 9000) });
         play(m);
     }
     return 1;
 }
+static int playGame(Process& white, Process& black, const std::string& opening, bool whiteIsA, Stats& stats)
+{
+    std::vector<Written> record;
+    const int random = (int)split(opening).size(), r = playMoves(white, black, opening, whiteIsA, stats, record);
+    if (gamesFile && r < 4 && (int)record.size() > random + 4)
+    {
+        const u8 head[8] = { (u8)(record.size() & 255), (u8)(record.size() >> 8), (u8)r, (u8)random, 0, 0, 0, 0 };
+        std::vector<u8> out(head, head + 8);
+        out.insert(out.end(), (const u8*)record.data(), (const u8*)(record.data() + record.size()));
+        std::fwrite(out.data(), 1, out.size(), gamesFile);       // (one call: whole games, whichever thread writes)
+    }
+    return r & 3;
+}
+static bool openGames(const std::string& name) { gamesFile = std::fopen(name.c_str(), "ab"); if (!gamesFile) std::fprintf(stderr, "can't write %s\n", name.c_str()); return gamesFile != nullptr; }
 
 static double secondsSince(std::chrono::steady_clock::time_point t) { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count(); }
 static double eloOf(double score) { score = std::clamp(score, 1e-4, 1 - 1e-4); return -400 * std::log10(1 / score - 1); }
@@ -193,6 +211,7 @@ static int match(const std::vector<std::string>& a)
         else if (n == "-tc") tcMs = std::stoi(v); else if (n == "-inc") incMs = std::stoi(v); else if (n == "-mt") moveMs = std::stoi(v);
         else if (n == "-nodes") moveNodes = std::stoll(v); else if (n == "-n") pairs = std::stoi(v); else if (n == "-c") atOnce = std::stoi(v);
         else if (n == "-seed") seed = std::stoull(v); else if (n == "-sec") limit = std::stod(v);
+        else if (n == "-games") { if (!openGames(v)) return 1; }
         else { std::fprintf(stderr, "unknown option %s\n", n.c_str()); return 1; }
     }
     const auto t0 = std::chrono::steady_clock::now();
@@ -243,6 +262,8 @@ static int spsa(const std::vector<std::string>& a)
     const std::string cmd = a[0], file = a[1];
     const int iterations = std::stoi(a[2]), atOnce = std::stoi(a[7]); const double limit = std::stod(a[3]);
     tcMs = std::stoi(a[5]); incMs = std::stoi(a[6]); const double speed = a.size() > 8 ? std::stod(a[8]) : 0.002;
+    if (tcMs == 0) moveNodes = incMs;
+    if (a.size() > 9 && !openGames(a[9])) return 1;
     std::vector<Number> numbers; int k = 0;
     { FILE* f = std::fopen(file.c_str(), "r"); if (!f) return 1; char n[64]; double v, l, h, c; if (std::fscanf(f, "iter %d\n", &k) != 1) k = 0;
       while (std::fscanf(f, "%63s %lf %lf %lf %lf", n, &v, &l, &h, &c) == 5) numbers.push_back({ n, v, l, h, c }); std::fclose(f); }
@@ -297,8 +318,12 @@ int main(int argc, char** argv)
     Ev::init();
     const std::vector<std::string> args(argv + std::min(argc, 2), argv + argc);
     const std::string mode = argc > 1 ? argv[1] : "";
-    if (mode == "match") return match(args);
-    if (mode == "spsa") return spsa(args);
+    if (mode == "match" || mode == "spsa")
+    {
+        const int r = mode == "match" ? match(args) : spsa(args);
+        if (gamesFile) std::fclose(gamesFile);
+        return r;
+    }
     std::printf("arena match -A <engine> -B <engine> ... | arena spsa <engine> <file> <iterations> <seconds> <seed> <tc> <inc> <games at once>\n");
     return 1;
 }
