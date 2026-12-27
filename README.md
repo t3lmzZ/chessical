@@ -14,11 +14,11 @@ Both engines search every move to full depth. Leorik 1.0 is the original, writte
 
 | | Leorik 1.0 (C#) | Chessical 2.0 |
 |---|---|---|
-| Playing strength (CCRL Blitz, 1 thread) | 2101 ± 20 | **2600** ± 55 |
+| Playing strength (CCRL Blitz, 1 thread) | 2100 ± 20 | **2715** ± 55 |
 | Time to depth 10, five test positions | 93.1 s | 22.1 s with 1 thread, 2.7 s with 16 |
 | Threads | 1 | up to 256 |
 
-The rating of Leorik 1.0 is the one [CCRL](https://computerchess.org.uk/ccrl/404/) publishes. Chessical's was measured in 479 games (48 openings), 95 or 96 against each of five engines with CCRL ratings, Leorik 1.0 among them, under CCRL's conditions (1 thread, 128 MB hash, no pondering, time control equal to 2 minutes + 1 second per move on CCRL's reference computer). In the 96 games against Leorik 1.0 it scored 95.8%: 88 wins, 8 draws and no losses, a lead of about 540 Elo. The range covers chance, the uncertainty of the opponents' ratings and the differences between opponents: taken one by one, they point to ratings from 2520 to 2645. All five turned out to be much weaker than Chessical 2.0, which scored 90.5% in all, so the rating is an estimate and less certain than the range alone shows. One more game was left out because the opponent crashed.
+The rating of Leorik 1.0 is the one [CCRL](https://computerchess.org.uk/ccrl/404/) publishes. Chessical's was measured in 296 games (30 openings) against five engines with CCRL ratings from 2528 to 2726, 57 to 60 against each, under CCRL's conditions (1 thread, 128 MB hash, no pondering, time control equal to 2 minutes + 1 second per move on CCRL's reference computer). It scored 64.7%. The range covers chance, the uncertainty of the opponents' ratings and the differences between opponents: taken one by one, they point to ratings from 2655 to 2780. Four more games were left out because the opponent exceeded its time by less than a tenth of a second. In 96 separate games against Leorik 1.0 it scored 95.8%: 88 wins, 8 draws and no losses, a lead of about 540 Elo.
 
 ## What "exact" means
 
