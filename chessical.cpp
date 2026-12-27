@@ -173,7 +173,7 @@
 extern const char CHESSICAL_NETWORK[];      // the evaluation network as text, at the end of this file
 extern const char CHESSICAL_STRONG_NETWORK[];   // that of strong mode, as text; empty: there is none
 
-#if defined(__x86_64__) && defined(__GNUC__) && !defined(__clang__)
+#if defined(__x86_64__) && defined(__GNUC__) && !(defined(__clang__) && defined(CHESSICAL_DEV))
 #include <immintrin.h>
 #include <cpuid.h>
 #define CHESSICAL_MULTIARCH 1
@@ -202,17 +202,25 @@ namespace arch_x86_64 {
 #include CHESSICAL_SELF
 }
 
+#ifdef __clang__
+#pragma clang attribute push(__attribute__((target("arch=x86-64-v2"))), apply_to = function)
+#else
 #pragma GCC push_options
 #pragma GCC reset_options
 #pragma GCC target("arch=x86-64-v2")
+#endif
 namespace arch_x86_64_v2 {
 #include CHESSICAL_SELF
 }
+#ifdef __clang__
+#pragma clang attribute pop
+#pragma clang attribute push(__attribute__((target("arch=x86-64-v3"))), apply_to = function)
+#else
 #pragma GCC pop_options
-
 #pragma GCC push_options
 #pragma GCC reset_options
 #pragma GCC target("arch=x86-64-v3")
+#endif
 #undef CHESSICAL_AVX2
 #define CHESSICAL_AVX2 1
 namespace arch_x86_64_v3 {
@@ -223,7 +231,11 @@ namespace arch_x86_64_v3 {
 namespace arch_x86_64_v3_pext {
 #include CHESSICAL_SELF
 }
+#ifdef __clang__
+#pragma clang attribute pop
+#else
 #pragma GCC pop_options
+#endif
 
 // AMD before Zen 3 (and Hygon Dhyana, a Zen 1 licensee) implement PEXT/PDEP in microcode: up to ~300 cycles.
 static bool hasSlowPext()
@@ -270,6 +282,15 @@ int main(int argc, char** argv)
     return pick->run(pick->name);
 }
 #endif  // CHESSICAL_DEV
+
+#elif defined(CHESSICAL_DEV) && defined(__clang__) && defined(__AVX2__) && defined(__BMI2__)   // development builds with clang -march=x86-64-v3
+#include <immintrin.h>
+#define CHESSICAL_PEXT 1
+#define CHESSICAL_AVX2 1
+namespace arch_x86_64_v3_pext {
+#include CHESSICAL_SELF
+}
+int main() { return arch_x86_64_v3_pext::run("x86-64-v3+pext dev"); }
 
 #else   // not x86-64 GCC: a single portable build
 #define CHESSICAL_PEXT 0

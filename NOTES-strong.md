@@ -79,6 +79,27 @@ Groups of values far from the present ones, in the direction of the strongest en
 | Razoring only much farther below alpha: 210 + 140 d² | -12 (-25 to +1) |
 | Singular extensions with half the margin | +7 (-8 to +21) |
 
+### Tuning (SPSA) is what helps most
+
+**The numbers after 9,775 of 40,000 pairs of games were already +67 Elo (+57 to +77, 2000 games) better than the ones in the code**, 0.6 s + 6 ms. The run goes on with 15 more numbers (111 altogether).
+
+New ideas, tested one by one against the values in the code (1200 games each):
+
+| Idea | Elo |
+|---|---|
+| Quiescence search: only two captures, except on the square of the last move, checks and promotions | -4 (-16 to +8) |
+| Quiescence search: the hash move first | -4 (-15 to +8) |
+| One ply less when the table's result is 4 plies shallower than the search | +19 (+7 to +31) |
+| ... the same on top of the tuned numbers | **-11 (-23 to +1)** |
+
+The last two lines show why ideas are now tested on top of the tuned numbers, or simply tuned along with them: they depend on each other.
+
+The tuning games are saved as training data (`arena ... -games`): about 1 million positions per hour with 70,000 nodes each, for nothing.
+
+### clang makes a faster engine than g++
+
+Same source, same nodes: strong mode takes 11% less time with clang 18 than with g++ 13, the exact mode 7% less. The usual options (inlining, link-time optimization, tuning for one CPU, no hardening) change nothing. All four CPU levels build with clang now and search the same nodes. To be compared on Windows, with a profile-guided build of both (MSYS2 has a clang package).
+
 So the large network understands more and costs speed: 2.6 against 2.95 million nodes per second. AVX-512 (+1%) and weights of one byte (no gain) don't help, the time goes into reading memory.
 
 ## Strong mode's own network
@@ -142,7 +163,7 @@ With g++ 13 a profile-guided build makes strong mode about 4% slower, not faster
 
 ## Running
 
-- Since 19:43 UTC on 27 December: tuning of 97 numbers (SPSA, 80,000 games of 0.6 s + 6 ms, about 9 hours) with the network `i2`.
+- Since 22:44 UTC on 27 December: tuning of 111 numbers (SPSA, 60,000 pairs of games of 0.6 s + 6 ms, until about 10 UTC on 28 December) with the network `i2`. It continues the run that began at 19:43.
 - Then: compare the tuned numbers with the present ones, also at 3 s + 30 ms; self-play games with 4000 nodes per move; the next network.
 - `build.ps1` now runs strong mode, too, while it collects the profile. Without that, a profile-guided build made strong mode slower. Not yet tried on Windows.
 
