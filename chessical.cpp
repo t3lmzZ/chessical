@@ -342,7 +342,7 @@ namespace Tune
     X(CorrPawn, 56) X(CorrPieces, 48) X(CorrMinor, 32) X(CorrCont, 40) X(OrderCheck, 60) X(OrderThreat, 100) \
     X(OrderKiller, 600) X(OrderKiller2, 500) X(OrderCounter, 400) X(OrderVictim, 64) X(HistMain, 64) X(HistCont1, 64) X(HistCont2, 64) X(HistCont4, 32) \
     X(Repeat, 0) X(Threefold, 0) X(BlendMain, 0) X(BlendQuiet, 0) X(BlendRfp, 33) X(SeeHist, 0) X(FutHist, 0) X(SmallProb, 1000) \
-    X(QNew, 1) X(QCeiling, 1) X(QNeed, 0) X(QChecks, 1) X(QOrder, 0) X(DeltaNew, 150) X(FutSoft, 1) X(Smp, 0) X(Hindsight, 1) X(AlphaDepth, 1) X(TTCutNode, 1) X(Delta, 30) X(DeltaBig, 150) X(QSee, 0) X(Window, 14) \
+    X(QNew, 2) X(QCeiling, 1) X(QNeed, 0) X(QChecks, 1) X(QOrder, 0) X(DeltaNew, 150) X(FutSoft, 1) X(Smp, 0) X(Hindsight, 1) X(AlphaDepth, 1) X(TTCutNode, 1) X(Delta, 30) X(DeltaBig, 150) X(QSee, 0) X(Window, 14) \
     X(TimeDiv, 24) X(TimeInc, 75) X(TimeSoft, 70) X(TimeMost, 300) X(TimeEarly, 100) X(TimeStable, 160) X(TimeStep, 19) X(TimeNodes, 180) X(TimeShare, 110) X(TimeFall, 0) X(TimeFallNow, 0)
 #define X(name, value) CHESSICAL_TUNABLE S_##name = value;
     CHESSICAL_STRONG_TUNABLES(X)
@@ -3685,7 +3685,7 @@ private:
                 return best;
             }
             if (best > alpha) alpha = best;
-            if (Tune::S_QNew)
+            if (Tune::S_QNew == 1 || (Tune::S_QNew == 2 && Big::ready))          // (the small network can judge a capture without playing it, see below)
             {
                 //Captures that can't matter are left out in two steps. First those of pieces that can't lift the evaluation to alpha,
                 //even with a margin. Then, once a capture is played, the position after it is judged before anything else is done:
