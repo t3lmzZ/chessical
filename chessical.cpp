@@ -339,7 +339,8 @@ namespace Tune
     X(SingularDepth, 6) X(Singular, 24) X(Double, 25) X(Triple, 90) X(Negative, 2) \
     X(Bonus, 170) X(BonusMax, 1600) X(Malus, 170) X(MalusMax, 1600) X(TTHist, 100) X(PriorBonus, 60) X(EvalHist, 6) X(PawnHist, 64) \
     X(CorrPawn, 56) X(CorrPieces, 48) X(CorrMinor, 32) X(CorrCont, 40) X(OrderCheck, 60) X(OrderThreat, 100) \
-    X(Repeat, 1) X(Hindsight, 1) X(AlphaDepth, 1) X(TTCutNode, 1) X(Delta, 30) X(QSee, 0) X(Window, 14) X(TimeDiv, 24) X(TimeSoft, 70)
+    X(Repeat, 1) X(Hindsight, 1) X(AlphaDepth, 1) X(TTCutNode, 1) X(Delta, 30) X(QSee, 0) X(Window, 14) \
+    X(TimeDiv, 24) X(TimeInc, 75) X(TimeSoft, 70) X(TimeMost, 300) X(TimeEarly, 100) X(TimeStable, 160) X(TimeStep, 19) X(TimeNodes, 180) X(TimeShare, 110) X(TimeFall, 0) X(TimeFallNow, 0)
 #define X(name, value) CHESSICAL_TUNABLE S_##name = value;
     CHESSICAL_STRONG_TUNABLES(X)
 #undef X
@@ -3977,13 +3978,15 @@ public:
     }
 
     //the selective search: its iterations are short, so it simply stops after one when enough time is used
-    void goSelective(int maxDepthLimit, int timeLeft, int increment, int movesToGo, int overheadMs)
+    //(S_TimeEarly: the share of the target, in %, that the first move gets; it grows to all of it at move 25)
+    void goSelective(int maxDepthLimit, int timeLeft, int increment, int movesToGo, int movesPlayed, int overheadMs)
     {
         begin(GameClock, maxDepthLimit);
         const double left = std::max(1, timeLeft - overheadMs), n = movesToGo > 0 ? std::min(movesToGo, Tune::S_TimeDiv) : Tune::S_TimeDiv;
-        const double target = std::min(left / n + 0.75 * std::max(0, increment), 0.7 * left);
+        const double early = movesToGo > 0 ? 1 : (Tune::S_TimeEarly + (100 - Tune::S_TimeEarly) * std::min(movesPlayed, 25) / 25.0) / 100;
+        const double target = std::min((left / n + Tune::S_TimeInc / 100.0 * std::max(0, increment)) * early, 0.7 * left);
         optUs = (i64)(1000 * target);
-        hardUs.store((i64)(1000 * std::min(Tune::TimeHard / 100.0 * target, 0.75 * left)));
+        hardUs.store((i64)(1000 * std::min(Tune::S_TimeMost / 100.0 * target, 0.75 * left)));
     }
     //'factor': how much of the target this position deserves
     bool selectiveDeeper(int completedDepth, double factor) const
@@ -4120,7 +4123,7 @@ public:
 
     void quit() { stop(); shutdownPool(); shutdownMain(); running = false; }
 
-    void reset() { stop(); TT::newGame(); lastHistory.clear(); }
+    void reset() { stop(); TT::newGame(); lastHistory.clear(); lastScoreAt = -10; }
     bool setHash(int mb) { stop(); lastHistory.clear(); return TT::resize((size_t)std::max(1, mb)); }
     void setThreads(int n) { stop(); threads = std::clamp(n, 1, MAX_THREADS); TT::clearThreads = threads; }
 
@@ -4166,7 +4169,7 @@ public:
     void goClock(int timeLeft, int increment, int movesToGo, int maxDepth, i64 maxNodes)
     {
         stop();
-        if (strong) time.goSelective(maxDepth, timeLeft, increment, movesToGo, moveOverhead);
+        if (strong) time.goSelective(maxDepth, timeLeft, increment, movesToGo, (int)history.size() / 2, moveOverhead);
         else time.goClock(maxDepth, timeLeft, increment, movesToGo, (int)history.size() / 2, moveOverhead);
         startSearch(maxNodes);
     }
@@ -4425,17 +4428,27 @@ private:
             std::unique_lock<std::mutex> lock(stopMutex);
             stopSignal.wait(lock, [this] { return time.isStopped(); });
         }
+        lastScore = sideToMove() * publishedScore; lastScoreAt = (int)history.size();
         uciWrite("bestmove " + moveName(best));
         stopAllHelpers();       // the next search uses their search states
     }
 
-    //the selective search on a game clock: less time when the best move is clear, more when it isn't
+    //the selective search on a game clock: less time when the best move is clear, more when it isn't or when the score falls
     double timeFactor()
     {
         std::lock_guard<std::mutex> lock(resultMutex);
-        static const double stable[5] = { 1.6, 1.25, 1.05, 0.95, 0.85 };
-        return stable[std::min(stableIterations, 4)] * std::clamp(1.8 - 1.1 * mainSearch->bestMoveShare(), 0.7, 1.6);
+        double f = std::max(Tune::S_TimeStable - Tune::S_TimeStep * stableIterations, 75) / 100.0 *
+                   std::clamp(Tune::S_TimeNodes - Tune::S_TimeShare * mainSearch->bestMoveShare(), 65.0, 170.0) / 100.0;
+        if (!iterations.empty() && !Ev::isCheckmate(iterations.back().score))
+        {
+            const int now = iterations.back().score, then = iterations.size() > 3 ? iterations[iterations.size() - 4].score : now;
+            double fall = Tune::S_TimeFallNow * (then - now) / 1000.0;
+            if (lastScoreAt + 2 == (int)history.size() && !Ev::isCheckmate(lastScore)) fall += Tune::S_TimeFall * (lastScore - now) / 1000.0;   // (the score of the move before)
+            f *= std::clamp(1 + fall, 0.65, 1.7);
+        }
+        return f;
     }
+    int lastScore = 0, lastScoreAt = -10;       // the score of the last search and the length of the game then
 
     //for a search that was stopped before it had found anything
     Move firstLegalMove() const
