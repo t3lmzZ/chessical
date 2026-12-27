@@ -1,0 +1,52 @@
+# Work notes: strong mode
+
+The selective search (UCI option `Search` = `Strong`), its measurements and what comes next. The network has its own notes, `NOTES-2.1.md`. Measured on a cloud machine (4 cores of an Intel Xeon) unless it says otherwise.
+
+## State
+
+- `Exact` is still the default and unchanged: same `bench` node counts as the network branch, `verify 5 3 0` with 0 mismatches.
+- The self-checking build (`-DCHESSICAL_CHECK`) covers strong mode: evaluations, hash keys, legality, check flags and evasions without a difference on 8 positions.
+- Nothing here is released.
+
+## Results so far
+
+Elo with 95% range. Games between versions of the same engine overstate what is gained against others.
+
+| Test | Time | Games | Elo |
+|---|---|---|---|
+| Version 1 against 2.0 | 2 s + 20 ms | 56 | +368 (+270 to +554) |
+| Version 2 against version 1 | 0.6 s + 6 ms | 212 | +30 (-1 to +60) |
+
+One technique of version 1 switched off, 0.6 s + 6 ms, about 410 games each:
+
+| Switched off | Elo |
+|---|---|
+| Late move pruning | -53 (-75 to -33) |
+| Reverse futility pruning | -43 (-65 to -22) |
+| Singular extensions | -43 (-63 to -24) |
+| Exchange evaluation for quiet moves | -34 (-54 to -14) |
+| Correction history | -30 (-52 to -8) |
+| Futility pruning | -16 (-37 to +5) |
+| History pruning | 0 (-21 to +21) |
+| Razoring | +12 (-9 to +32) |
+| ProbCut | +17 (-5 to +39) |
+
+Speed with a larger network (same evaluation, same nodes, more neurons with zero weights): 512 neurons -10%, 768 -19%, 1024 -28%. So a larger network costs little here.
+
+## Running
+
+- Tuning of 54 numbers (SPSA, `tools/arena.cpp`), 0.6 s + 6 ms, 20,000 pairs of games.
+
+## Ideas, in the order they will be tried
+
+1. A larger network for strong mode: 512 neurons, squared activation, king areas, output weights by piece count, without the limit of 150 centipawns.
+2. Training games played by strong mode (`tools/selfplay.cpp`): much deeper scores for the same time.
+3. The tuned numbers, then a second round with the new network.
+4. Time management: more time when the score falls or the best move changes, less when one move takes nearly all nodes.
+5. Detecting that the opponent can force a repetition one move ahead.
+6. Scaling the evaluation by the material left.
+7. Checks in the first ply of the quiescence search.
+8. Threads that search different depths, and a vote for the best move.
+9. A code path for AVX-512 and AVX-VNNI.
+10. Endgame knowledge: bishops of opposite colors, bishop and knight against king.
+11. A rating against engines around 3000.
