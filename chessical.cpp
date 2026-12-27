@@ -3094,7 +3094,12 @@ private:
     {
         struct Table { u8 r[64][64]; Table() { for (int i = 0; i < 64; i++) for (int j = 0; j < 64; j++)
             r[i][j] = i && j ? (u8)(16 * (Tune::S_LmrBase / 100.0 + std::log(i) * std::log(j) * 100.0 / Tune::S_LmrDiv)) : 0; } };
+#ifdef CHESSICAL_TUNE
+        static Table t; static int base = Tune::S_LmrBase, div = Tune::S_LmrDiv;
+        if (base != Tune::S_LmrBase || div != Tune::S_LmrDiv) { base = Tune::S_LmrBase; div = Tune::S_LmrDiv; t = Table(); }
+#else
         static const Table t;
+#endif
         return t.r[std::min(d, 63)][std::min(n, 63)];       // in 16ths of a ply
     }
     static inline int pieceTo(const Move& m) { return ((m.flags & P::ColorMask) == P::White ? 0 : 384) + ((((m.flags & P::TypeMask) >> 2) - 1) << 6) + m.to; }
@@ -4007,7 +4012,7 @@ private:
         if (strong) mainSearch->makeSelective(rootHalfmoves());
         mainSearch->searchDeeper();
         if (mainSearch->complete()) publish(*mainSearch);
-        else { std::lock_guard<std::mutex> lock(resultMutex); if (best.isNull()) best = mainSearch->bestMove(); }
+        else { std::lock_guard<std::mutex> lock(resultMutex); if (best.isNull()) best = mainSearch->bestMove(); if (best.isNull()) best = firstLegalMove(); }
 
 
         auto kill = [this] { return time.checkTimeBudget() || completedDepth.load(std::memory_order_relaxed) >= mainSearch->depth; };
@@ -4041,6 +4046,17 @@ private:
         std::lock_guard<std::mutex> lock(resultMutex);
         static const double stable[5] = { 1.6, 1.25, 1.05, 0.95, 0.85 };
         return stable[std::min(stableIterations, 4)] * std::clamp(1.8 - 1.1 * mainSearch->bestMoveShare(), 0.7, 1.6);
+    }
+
+    //for a search that was stopped before it had found anything
+    Move firstLegalMove() const
+    {
+        Move list[256];
+        MoveGen gen{ list, 0 };
+        gen.collectAll(board);
+        Board next;
+        for (int i = 0; i < gen.next; i++) if (next.play(board, list[i])) return list[i];
+        return Move();
     }
 
     //with a time limit: nothing a deeper iteration finds could change the move to play
