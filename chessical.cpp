@@ -331,10 +331,15 @@ namespace Tune
     CHESSICAL_TUNABLE TimeStable = 60;      // ... and when the last four iterations had the same best move
     // the selective search (Searcher::strong). These do change scores: that search isn't exact
 #define CHESSICAL_STRONG_TUNABLES(X) \
-    X(RfpDepth, 8) X(Rfp, 75) X(Razor, 200) X(NullBase, 4) X(NullDiv, 200) X(ProbCut, 180) \
-    X(LmrBase, 80) X(LmrDiv, 230) X(LmpBase, 4) X(FutBase, 90) X(Fut, 90) X(HistPrune, 3500) X(HistDiv, 9000) \
-    X(SeeQuiet, 25) X(SeeCapture, 90) X(SingularDepth, 7) X(Singular, 24) X(Double, 25) X(CutNode, 24) \
-    X(Bonus, 170) X(Corr, 64) X(Window, 14) X(TimeDiv, 24) X(TimeSoft, 70)
+    X(RfpDepth, 8) X(Rfp, 75) X(RfpPv, 1) X(RfpWorse, 20) X(RfpMove, 1) X(Razor, 60) X(RazorBase, 150) X(IirDepth, 4) \
+    X(NullBase, 4) X(NullDiv, 200) X(NullMargin, 120) X(NullCut, 1) X(ProbCut, 180) X(ProbDepth, 5) \
+    X(LmrBase, 80) X(LmrDiv, 230) X(LmrCapture, 70) X(LmrPv, 20) X(LmrImprove, 12) X(LmrTTCap, 12) X(LmrCheck, 12) X(LmrCutoffs, 12) \
+    X(LmrKiller, 14) X(LmrCorr, 4) X(CutNode, 24) X(HistDiv, 10000) X(HistDiv2, 10000) X(Deeper, 40) \
+    X(LmpBase, 4) X(FutBase, 90) X(Fut, 90) X(FutCapture, 120) X(HistPrune, 3500) X(SeeQuiet, 25) X(SeeCapture, 90) \
+    X(SingularDepth, 6) X(Singular, 24) X(Double, 25) X(Triple, 90) X(Negative, 2) \
+    X(Bonus, 170) X(BonusMax, 1600) X(Malus, 170) X(MalusMax, 1600) X(TTHist, 100) X(PriorBonus, 60) X(EvalHist, 6) X(PawnHist, 64) \
+    X(CorrPawn, 56) X(CorrPieces, 48) X(CorrMinor, 32) X(CorrCont, 40) X(OrderCheck, 60) X(OrderThreat, 100) \
+    X(Hindsight, 1) X(AlphaDepth, 1) X(TTCutNode, 1) X(Delta, 30) X(QSee, 0) X(Window, 14) X(TimeDiv, 24) X(TimeSoft, 70)
 #define X(name, value) CHESSICAL_TUNABLE S_##name = value;
     CHESSICAL_STRONG_TUNABLES(X)
 #undef X
@@ -601,7 +606,10 @@ namespace Ev
 #endif
     constexpr int Hidden = CHESSICAL_HIDDEN;           // neurons per side
     constexpr int NetMax = 255, NetShift = 14;         // a neuron is limited to 0 .. 255, and its square is what counts
-    constexpr int NetLimit = 150;                      // the network adds or takes at most this many centipawns
+#ifndef CHESSICAL_LIMIT      // (builds for experiments)
+#define CHESSICAL_LIMIT 150
+#endif
+    constexpr int NetLimit = CHESSICAL_LIMIT;          // the network adds or takes at most this many centipawns
     constexpr int NetRange = NetLimit * PhaseOne;      // the most the network can add, in the units of the scaled evaluation
 
     static int16_t MidgameTables[6 * 64], EndgameTables[6 * 64];       // [piece][square], the mover's 8th rank first
@@ -1996,37 +2004,58 @@ namespace TT
     }
 }
 
-namespace TT   // for the selective search: results of any depth and any point of the game count
+namespace TT   // for the selective search: a layout of its own, with the evaluation. Results of any depth and any point of the game count
 {
-    inline bool cuts(int type, int score, int alpha, int beta) { return type == Exact || (type == GreaterOrEqual ? score >= beta : score <= alpha); }
-    inline bool strongProbe(u64 hash, int ply, Move& bestMove, int& score, int& depth, int& type)
+    //bits: 0 move (16) | 16 score (16) | 32 evaluation (16) | 48 depth (7) | 55 type (2) | 57 part of a principal variation | 58 generation (6)
+    constexpr int None = 3, NO_EVAL = -32768;           // None: only the evaluation is known
+    struct Known { u32 move = 0; int score = 0, depth = 0, type = None, eval = NO_EVAL; bool pv = false; };
+    inline bool cuts(int type, int score, int alpha, int beta) { return type == Exact || (type == GreaterOrEqual ? score >= beta : type == LessOrEqual && score <= alpha); }
+
+    //a move in 16 bits: from, to and what is special about it (1 en passant, 2 .. 5 promotions, 6 and 7 castling); the pieces are on the board
+    inline u32 move16(const Move& m) { return m.isNull() ? 0 : (u32)m.from | (u32)m.to << 6 | (u32)(m.flags >> 5) << 12; }
+    static Move fromMove16(const Board& b, u32 v)
     {
-        u64 data;
-        if (!find(hash, data)) return false;
-        bestMove = dMove(data); score = adjustMateDistance(dScore(data), -ply); depth = dDepth(data); type = dType(data);
+        if (!v) return Move();
+        const int from = v & 63, to = (v >> 6) & 63, special = (v >> 12) & 7, piece = b.getPiece(from), type = piece & P::TypeMask;
+        const bool last = to >= 56 || to < 8;
+        if (!type || (special >= 1 && special <= 5 && type != P::Pawn) || (special >= 6 && type != P::King) || (type == P::Pawn && last != (special >= 2))) return Move();
+        const Move m((special << 5) | piece, from, to, special == 1 ? P::None : b.getPiece(to));
+        return (m.target & P::TypeMask) != P::King && MoveGen::fits(b, m) ? m : Move();
+    }
+    inline bool strongProbe(u64 hash, int ply, Known& k)
+    {
+        u64 d;
+        if (!find(hash, d)) return false;
+        k.move = (u32)(d & 0xFFFF); k.score = adjustMateDistance((int16_t)(uint16_t)(d >> 16), -ply); k.eval = (int16_t)(uint16_t)(d >> 32);
+        k.depth = (int)((d >> 48) & 0x7F); k.type = (int)((d >> 55) & 3); k.pv = (d >> 57) & 1;
         return true;
     }
-    static void strongStore(u64 hash, int depth, int ply, int type, int score, Move bestMove)
+    static void strongStore(u64 hash, int depth, int ply, int type, int score, int eval, bool pv, const Move& best)
     {
         Bucket* b = bucket(hash);
         Entry* e = nullptr;
+        u32 move = move16(best);
         int worst = INT_MAX;
         for (int i = 0; i < WAYS; i++)
         {
             const u64 d = b->e[i].data.load(std::memory_order_relaxed);
+            const int oldDepth = (int)((d >> 48) & 0x7F), age = (int)((generation - (d >> 58)) & 63);
             if ((b->e[i].key.load(std::memory_order_relaxed) ^ d) == hash)
             {
-                if (bestMove.isNull()) bestMove = dMove(d);
-                if (type != Exact && dGen(d) == generation && dDepth(d) > depth + 3) return;      // that one says more
+                if (type == None) return;
+                if (!move) move = (u32)(d & 0xFFFF);
+                if (type != Exact && age == 0 && oldDepth > depth + 3 + 2 * pv) return;           // that one says more
                 e = &b->e[i]; break;
             }
-            const int value = dDepth(d) - 4 * (int)std::min<u64>((generation - dGen(d)) & GEN_MAX, 60);
+            const int value = oldDepth - 8 * age;
             if (value < worst) { worst = value; e = &b->e[i]; }
         }
-        const u64 data = pack(bestMove, adjustMateDistance(score, ply), std::clamp(depth, 0, MAX_DEPTH), type);
+        const u64 data = (u64)move | (u64)(uint16_t)(int16_t)adjustMateDistance(score, ply) << 16 | (u64)(uint16_t)(int16_t)eval << 32 |
+                         (u64)std::clamp(depth, 0, MAX_DEPTH) << 48 | (u64)type << 55 | (u64)pv << 57 | (generation & 63) << 58;
         e->data.store(data, std::memory_order_relaxed);
         e->key.store(hash ^ data, std::memory_order_relaxed);
     }
+    inline bool strongBestMove(const Board& pos, Move& best) { Known k; best = strongProbe(pos.ZobristHash, 0, k) ? fromMove16(pos, k.move) : Move(); return !best.isNull(); }
 }
 
 inline void ttPrefetch(u64 hash) { TT::prefetch(hash); }
@@ -3113,24 +3142,39 @@ private:
     }
 
     // ============================================================================================
-    //  The selective search ("Search Strong"). It is built for playing games, not for exact values: it guesses which
+    //  The selective search (UCI "Search" = Strong). It is built for playing games, not for exact values: it guesses which
     //  moves can't matter and searches those less deeply or not at all. Nothing of it runs in the exact mode, and nothing
-    //  above is changed by it; it shares the board, the move generator, the evaluation and the hash table.
+    //  above is changed by it; it shares the board, the move generator, the evaluation and the hash table's memory.
     // ============================================================================================
 public:
     struct Strong
     {
-        static constexpr int NO_PIECE = 768, HIST_MAX = 16384, CORR_SIZE = 1 << 14, CORR_MAX = 1024;
-        struct Ply { int eval = 0, halfmoves = 0, cont = NO_PIECE, pvLength = 0, cutoffs = 0; Move excluded, killers[2]; Move pv[MAX_PLY + 1]; };
+        static constexpr int NO_PIECE = 768, HIST_MAX = 16384, CORR_SIZE = 1 << 14, CORR_MAX = 1024, PAWN_SIZE = 512;
+        struct Ply
+        {
+            int eval = 0, halfmoves = 0, cont = NO_PIECE, pvLength = 0, cutoffs = 0, reduced = 0;
+            bool ttPv = false, inCheck = false;
+            u64 threats = 0;                    // the squares the opponent attacks
+            Move excluded, killers[2];
+            Move pv[MAX_PLY + 1];
+        };
         Ply ply[MAX_PLY + 3];
-        int16_t quiet[2][64 * 64], capture[12][64][8];
+        int16_t quiet[2][4][64 * 64];           // [side][leaves an attacked square * 2 + arrives on one][from, to]
+        int16_t capture[12][64][8];             // [piece][to][captured piece]
         int16_t cont[769][768];                 // [piece and square of an earlier move][of this one]
-        int16_t corrPawn[2][CORR_SIZE], corrPieces[2][2][CORR_SIZE];   // how far the evaluation was off in similar positions
+        int16_t pawns[PAWN_SIZE][768];          // [pawn structure][piece and square]
+        int16_t corrPawn[2][CORR_SIZE], corrPieces[2][2][CORR_SIZE], corrMinor[2][CORR_SIZE];   // how far the evaluation was off in similar positions
+        int16_t corrCont[769][768];             // ... and after the same two moves
         Move counter[769];
         u64 game = ~0ULL;                       // the game all this was learned in
         Move rootBest;                          // the best move of the running iteration so far (null: none has proven better)
-        void forget() { std::memset((void*)quiet, 0, sizeof quiet); std::memset((void*)capture, 0, sizeof capture); std::memset((void*)cont, 0, sizeof cont);
-                        std::memset((void*)corrPawn, 0, sizeof corrPawn); std::memset((void*)corrPieces, 0, sizeof corrPieces); for (auto& c : counter) c = Move(); }
+        void forget()
+        {
+            std::memset((void*)quiet, 0, sizeof quiet); std::memset((void*)capture, 0, sizeof capture); std::memset((void*)cont, 0, sizeof cont);
+            std::memset((void*)pawns, 0, sizeof pawns); std::memset((void*)corrPawn, 0, sizeof corrPawn); std::memset((void*)corrPieces, 0, sizeof corrPieces);
+            std::memset((void*)corrMinor, 0, sizeof corrMinor); std::memset((void*)corrCont, 0, sizeof corrCont);
+            for (auto& c : counter) c = Move();
+        }
     };
 
     //called after reset(): this search is a selective one. rootHalfmoves: for the 50-move rule
@@ -3139,7 +3183,7 @@ public:
         if (!strongState) strongState = std::make_unique<Strong>();
         Strong& S = *strongState;
         if (S.game != TT::gameKey) { S.forget(); S.game = TT::gameKey; }
-        for (auto& p : S.ply) { p.excluded = p.killers[0] = p.killers[1] = Move(); p.cont = Strong::NO_PIECE; p.cutoffs = 0; }
+        for (auto& p : S.ply) { p.excluded = p.killers[0] = p.killers[1] = Move(); p.cont = Strong::NO_PIECE; p.cutoffs = p.reduced = 0; p.ttPv = false; }
         S.ply[0].halfmoves = rootHalfmoves;
         S.rootBest = Move();
         selective = true;
@@ -3169,20 +3213,88 @@ private:
     static inline u32 mix(u64 a) { return (u32)((a * 0x9E3779B97F4A7C15ULL) >> 50); }
     static inline u64 fold(u64 a, u64 b) { return (a ^ (b >> 31)) * 0xD6E8FEB86659FD93ULL + b; }
     static u32 pawnIndex(const Board& b) { return mix(fold(b.Pawns & b.White, b.Pawns & b.Black)); }
+    static u32 minorIndex(const Board& b) { return mix(fold(fold(fold(b.Knights & b.White, b.Knights & b.Black), fold(b.Bishops & b.White, b.Bishops & b.Black)), b.Kings)); }
     static u32 piecesIndex(const Board& b, u64 side) { return mix(fold(fold(fold(b.Knights & side, b.Bishops & side), fold(b.Rooks & side, b.Queens & side)), b.Kings & side)); }
+
+    //every square a side attacks
+    static u64 attackedBy(const Board& b, bool white)
+    {
+        const u64 own = white ? b.White : b.Black, occ = b.White | b.Black, p = b.Pawns & own;
+        u64 a = white ? ((p & 0xFEFEFEFEFEFEFEFEULL) << 7) | ((p & 0x7F7F7F7F7F7F7F7FULL) << 9) : ((p & 0xFEFEFEFEFEFEFEFEULL) >> 9) | ((p & 0x7F7F7F7F7F7F7F7FULL) >> 7);
+        for (u64 x = b.Knights & own; x; x = ClearLSB(x)) a |= KnightTargets[LSB(x)];
+        for (u64 x = (b.Bishops | b.Queens) & own; x; x = ClearLSB(x)) a |= GetBishopTargets(occ, LSB(x));
+        for (u64 x = (b.Rooks | b.Queens) & own; x; x = ClearLSB(x)) a |= GetRookTargets(occ, LSB(x));
+        return a | KingTargets[LSB(b.Kings & own)];
+    }
+
+    //Static exchange evaluation: does the move win at least 'threshold' if both sides keep capturing on its square with
+    //their least valuable piece?
+    static bool seeAtLeast(const Board& b, const Move& m, int threshold)
+    {
+        const int special = m.flags >> 5;
+        if (special >= 6) return threshold <= 0;                                     // castling
+        const int to = m.to;
+        const bool promotes = special >= 2, white = b.SideToMove == WHITE;
+        const int arrives = promotes ? special : (m.flags & P::TypeMask) >> 2;       // (special 2 .. 5: knight .. queen, like the piece types)
+        int swap = (special == 1 ? SeeValue[1] : SeeValue[m.target >> 2]) + (promotes ? SeeValue[special] - SeeValue[1] : 0) - threshold;
+        if (swap < 0) return false;
+        swap = SeeValue[arrives] - swap;
+        if (swap <= 0) return true;
+        const u64 toBit = 1ULL << to, diag = b.Bishops | b.Queens, orth = b.Rooks | b.Queens;
+        u64 occ = (b.White | b.Black | toBit) ^ (1ULL << m.from);
+        if (special == 1) occ ^= white ? toBit >> 8 : toBit << 8;
+        const u64 whitePawns = (((toBit & 0xFEFEFEFEFEFEFEFEULL) >> 9) | ((toBit & 0x7F7F7F7F7F7F7F7FULL) >> 7)) & b.White;
+        const u64 blackPawns = (((toBit & 0xFEFEFEFEFEFEFEFEULL) << 7) | ((toBit & 0x7F7F7F7F7F7F7F7FULL) << 9)) & b.Black;
+        u64 attackers = ((whitePawns | blackPawns) & b.Pawns) | (KnightTargets[to] & b.Knights) | (KingTargets[to] & b.Kings) |
+                        (GetBishopTargets(occ, to) & diag) | (GetRookTargets(occ, to) & orth);
+        bool side = white, res = true;
+        while (true)
+        {
+            side = !side;
+            attackers &= occ & ~toBit;
+            const u64 mine = attackers & (side ? b.White : b.Black);
+            if (!mine) break;
+            res = !res;
+            int type = 1;
+            u64 x = mine & b.Pawns;
+            for (; !x; x = mine & b.BB[++type + 1]) {}
+            if (type == 6) return (attackers & (side ? b.Black : b.White)) ? !res : res;     // the king can't capture a defended piece
+            swap = SeeValue[type] - swap;
+            if (swap < (int)res) break;
+            occ ^= x & (0 - x);
+            if (type == 1 || type == 3 || type == 5) attackers |= GetBishopTargets(occ, to) & diag;
+            if (type == 4 || type == 5) attackers |= GetRookTargets(occ, to) & orth;
+        }
+        return res;
+    }
 
     inline bool searchStopped() const { return abortPly != NO_ABORT || nodes >= maxNodes; }
 
-    int strongCorrection(const Board& b) const
+    int strongCorrection(int ply) const
     {
         const Strong& S = *strongState;
+        const Board& b = positions[ply];
         const int us = b.SideToMove == WHITE ? 0 : 1;
-        return (S.corrPawn[us][pawnIndex(b)] + S.corrPieces[us][0][piecesIndex(b, b.White)] + S.corrPieces[us][1][piecesIndex(b, b.Black)]) * Tune::S_Corr / 1024;
+        int c = S.corrPawn[us][pawnIndex(b)] * Tune::S_CorrPawn + (S.corrPieces[us][0][piecesIndex(b, b.White)] + S.corrPieces[us][1][piecesIndex(b, b.Black)]) * Tune::S_CorrPieces +
+                S.corrMinor[us][minorIndex(b)] * Tune::S_CorrMinor;
+        if (ply > 1) c += S.corrCont[S.ply[ply - 2].cont][S.ply[ply - 1].cont == Strong::NO_PIECE ? 0 : S.ply[ply - 1].cont] * Tune::S_CorrCont;
+        return c / 1024;
     }
-    int strongEval(int ply, int& correction)
+    void learnCorrection(int ply, int bonus)
     {
-        const int raw = evaluationAt(ply);
-        correction = strongCorrection(positions[ply]);
+        Strong& S = *strongState;
+        const Board& b = positions[ply];
+        const int us = b.SideToMove == WHITE ? 0 : 1;
+        bonus = std::clamp(bonus, -Strong::CORR_MAX / 4, Strong::CORR_MAX / 4);
+        learn(S.corrPawn[us][pawnIndex(b)], bonus, Strong::CORR_MAX);
+        learn(S.corrPieces[us][0][piecesIndex(b, b.White)], bonus, Strong::CORR_MAX);
+        learn(S.corrPieces[us][1][piecesIndex(b, b.Black)], bonus, Strong::CORR_MAX);
+        learn(S.corrMinor[us][minorIndex(b)], bonus, Strong::CORR_MAX);
+        if (ply > 1 && S.ply[ply - 1].cont != Strong::NO_PIECE) learn(S.corrCont[S.ply[ply - 2].cont][S.ply[ply - 1].cont], bonus, Strong::CORR_MAX);
+    }
+    //the evaluation with what was learned; 'raw' is the evaluation itself
+    inline int corrected(int ply, int raw, int correction) const
+    {
         return std::clamp(raw * (200 - strongState->ply[ply].halfmoves) / 200 + correction, -Ev::MaxEval, Ev::MaxEval);
     }
 
@@ -3190,12 +3302,13 @@ private:
     bool strongDraw(int ply) const
     {
         const Board& b = positions[ply];
-        if (gameHistory->contains(b.ZobristHash)) return true;
         const int reach = std::min(strongState->ply[ply].halfmoves, ply);
         for (int i = 4; i <= reach; i += 2) if (positions[ply - i].ZobristHash == b.ZobristHash) return true;
+        if (gameHistory->contains(b.ZobristHash)) return true;
         if (!(b.Pawns | b.Rooks | b.Queens) && std::popcount(b.Knights | b.Bishops) <= 1) return true;
         return false;
     }
+    inline int drawScore() const { return (int)(nodes & 2) - 1; }       // (never exactly the same: the search keeps looking for other ways)
 
     inline void strongPlayed(int ply, const Move& m)
     {
@@ -3205,11 +3318,12 @@ private:
         p[ply + 1].halfmoves = m.isQuiet() && (m.flags & P::TypeMask) != P::Pawn ? p[ply].halfmoves + 1 : 0;
     }
 
-    inline int quietScore(int ply, const Move& m) const
+    inline int threatIndex(int ply, const Move& m) const { const u64 t = strongState->ply[ply].threats; return (int)((t >> m.from) & 1) * 2 + (int)((t >> m.to) & 1); }
+    inline int quietScore(int ply, const Move& m, u32 pawnKey) const
     {
         const Strong& S = *strongState;
         const int pt = pieceTo(m);
-        int s = S.quiet[positions[ply].SideToMove == WHITE ? 0 : 1][m.from * 64 + m.to];
+        int s = S.quiet[positions[ply].SideToMove == WHITE ? 0 : 1][threatIndex(ply, m)][m.from * 64 + m.to] + S.pawns[pawnKey % Strong::PAWN_SIZE][pt] * Tune::S_PawnHist / 64;
         if (ply > 0) s += S.cont[S.ply[ply - 1].cont][pt];
         if (ply > 1) s += S.cont[S.ply[ply - 2].cont][pt];
         if (ply > 3) s += S.cont[S.ply[ply - 4].cont][pt] / 2;
@@ -3219,12 +3333,15 @@ private:
     {
         Strong& S = *strongState;
         const int pt = pieceTo(m);
-        learn(S.quiet[positions[ply].SideToMove == WHITE ? 0 : 1][m.from * 64 + m.to], bonus, Strong::HIST_MAX);
+        learn(S.quiet[positions[ply].SideToMove == WHITE ? 0 : 1][threatIndex(ply, m)][m.from * 64 + m.to], bonus, Strong::HIST_MAX);
+        learn(S.pawns[pawnIndex(positions[ply]) % Strong::PAWN_SIZE][pt], bonus, Strong::HIST_MAX);
         if (ply > 0) learn(S.cont[S.ply[ply - 1].cont][pt], bonus, Strong::HIST_MAX);
         if (ply > 1) learn(S.cont[S.ply[ply - 2].cont][pt], bonus, Strong::HIST_MAX);
         if (ply > 3) learn(S.cont[S.ply[ply - 4].cont][pt], bonus, Strong::HIST_MAX);
     }
     inline int16_t& captureHistory(const Move& m) { return strongState->capture[pieceTo(m) >> 6][m.to][m.target >> 2]; }
+    static inline int bonusFor(int d) { return std::min(Tune::S_Bonus * d - 60, Tune::S_BonusMax); }
+    static inline int malusFor(int d) { return std::min(Tune::S_Malus * d - 60, Tune::S_MalusMax); }
 
     int strongQuiet(int ply, int alpha, int beta, MoveGen gen)
     {
@@ -3233,16 +3350,16 @@ private:
         if (pv) strongState->ply[ply].pvLength = 0;
         nodes++;
         if (forcedCut(ply)) return evaluationAt(ply);
-        if (strongDraw(ply)) return 0;
+        if (strongDraw(ply)) return drawScore();
 
-        Move bm; int ttScore = 0, ttDepth = 0, ttType = 0;
-        const bool hit = TT::strongProbe(current.ZobristHash, ply, bm, ttScore, ttDepth, ttType);
-        if (hit && !pv && TT::cuts(ttType, ttScore, alpha, beta)) return ttScore;
+        TT::Known tt;
+        const bool hit = TT::strongProbe(current.ZobristHash, ply, tt);
+        if (hit && !pv && TT::cuts(tt.type, tt.score, alpha, beta)) return tt.score;
 
         const bool inCheck = !current.Safe && current.isChecked(current.SideToMove);
         const int alpha0 = alpha;
         Board& nxt = positions[ply + 1];
-        int best = -Ev::CheckmateScore;
+        int best = -Ev::CheckmateScore, raw = TT::NO_EVAL;
         Move bestMove;
 
         if (inCheck)
@@ -3252,13 +3369,18 @@ private:
             scoreCaptures(first, gen.next);
             for (int i = first; i < gen.next; i++) scores[i] += 1 << 20;
             const int q = gen.collectQuiets(current, evade);
-            for (int i = q; i < gen.next; i++) scores[i] = quietScore(ply, moves[i]);
+            if (q < gen.next)
+            {
+                strongState->ply[ply].threats = attackedBy(current, current.SideToMove != WHITE);
+                const u32 pawnKey = pawnIndex(current);
+                for (int i = q; i < gen.next; i++) scores[i] = quietScore(ply, moves[i], pawnKey);
+            }
             bool any = false;
             for (int i = first; i < gen.next; i++)
             {
                 pickBest(i, gen.next);
                 const Move m = moves[i];
-                if (best > -Ev::CheckmateBase && i >= q && any) break;              // one quiet way out that isn't mate is enough
+                if (any && best > -Ev::CheckmateBase && scores[i] < 1 << 19) break;         // one quiet way out that isn't mate is enough
                 if (!nxt.playSearch(current, m, true, true)) continue;
                 any = true;
                 strongPlayed(ply, m);
@@ -3270,15 +3392,20 @@ private:
         }
         else
         {
-            int correction;
-            best = strongEval(ply, correction);
-            if (hit && TT::cuts(ttType, ttScore, best, best + 1) && !Ev::isCheckmate(ttScore)) best = ttScore;
-            if (best >= beta) return best;
+            raw = hit && tt.eval != TT::NO_EVAL ? tt.eval : evaluationAt(ply);
+            const int correction = strongCorrection(ply);
+            best = corrected(ply, raw, correction);
+            if (hit && TT::cuts(tt.type, tt.score, best, best + 1) && !Ev::isCheckmate(tt.score)) best = tt.score;
+            if (best >= beta)
+            {
+                if (!hit) TT::strongStore(current.ZobristHash, 0, ply, TT::GreaterOrEqual, best, raw, false, Move());
+                return best;
+            }
             if (best > alpha) alpha = best;
 
             Board::CheckInfo ci;
             current.checkInfo(ci);
-            Board::LeafView view(*this, current, ply, std::max(-Ev::MaxEval, alpha - correction - 30));     // (a margin: that evaluation isn't corrected)
+            Board::LeafView view(*this, current, ply, std::max(-Ev::MaxEval, alpha - correction - Tune::S_Delta));     // (a margin: that evaluation isn't corrected)
             const int first = leafCaptures(current, gen, view, ci), end = gen.next;
             const u64 testMask = current.legalityTestMask();
             for (int i = first; i < end; i++)
@@ -3287,7 +3414,7 @@ private:
                 const Move m = moves[i];
                 const bool noCheck = Board::givesNoCheck(m, ci);
                 if (noCheck && view.atMostAlpha(tablesAfter(scores[i]), m)) continue;
-                if (see(current, m) < 0) continue;
+                if (!seeAtLeast(current, m, Tune::S_QSee)) continue;
                 if (!nxt.playSearch(current, m, Board::needsTest(m, testMask), true)) continue;
                 nxt.Safe = noCheck;
                 strongPlayed(ply, m);
@@ -3296,7 +3423,7 @@ private:
                 if (s > best) { best = s; if (s > alpha) { alpha = s; bestMove = m; if (pv) strongPV(ply, m); if (s >= beta) break; } }
             }
         }
-        TT::strongStore(current.ZobristHash, 0, ply, best >= beta ? TT::GreaterOrEqual : best > alpha0 ? TT::Exact : TT::LessOrEqual, best, bestMove);
+        TT::strongStore(current.ZobristHash, 0, ply, best >= beta ? TT::GreaterOrEqual : best > alpha0 ? TT::Exact : TT::LessOrEqual, best, raw, pv, bestMove);
         return best;
     }
 
@@ -3318,57 +3445,88 @@ private:
         const bool pv = beta - alpha > 1, root = ply == 0;
         const Move excluded = here.excluded;
         const bool singular = !excluded.isNull();
+        const int cameReduced = ply > 0 ? S.ply[ply - 1].reduced : 0;
+        if (ply > 0) S.ply[ply - 1].reduced = 0;
         if (pv) here.pvLength = 0;
         nodes++;
         if (forcedCut(ply)) return evaluationAt(ply);
         if (!root)
         {
-            if (strongDraw(ply)) return 0;
+            if (strongDraw(ply)) return drawScore();
             alpha = std::max(alpha, Ev::checkmate(ply));
             beta = std::min(beta, -Ev::checkmate(ply + 1));
             if (alpha >= beta) return alpha;
         }
 
-        Move bm; int ttScore = 0, ttDepth = 0, ttType = 0;
-        const bool hit = !singular && TT::strongProbe(current.ZobristHash, ply, bm, ttScore, ttDepth, ttType);
-        if (hit && !pv && ttDepth >= d && here.halfmoves < 90 && TT::cuts(ttType, ttScore, alpha, beta)) return ttScore;
-        if (!bm.isNull() && !MoveGen::fits(current, bm)) bm = Move();
-        if (root && pvBuffer[0].isNull() == false && bm.isNull()) bm = pvBuffer[0];
+        TT::Known tt;
+        const bool hit = !singular && TT::strongProbe(current.ZobristHash, ply, tt);
+        Move bm = hit ? TT::fromMove16(current, tt.move) : Move();
+        const Move previous = ply > 0 ? played[ply - 1] : Move();
+        if (hit && !pv && tt.depth >= d && here.halfmoves < 90 && TT::cuts(tt.type, tt.score, alpha, beta) && (d > 5 || !Tune::S_TTCutNode || cutNode == (tt.score >= beta)))
+        {
+            if (tt.score >= beta && !bm.isNull() && bm.isQuiet() && Tune::S_TTHist) { here.threats = attackedBy(current, current.SideToMove != WHITE); learnQuiet(ply, bm, bonusFor(d) * Tune::S_TTHist / 100); }
+            return tt.score;
+        }
+        if (!singular) here.ttPv = pv || (hit && tt.pv);
+        if (root && bm.isNull()) bm = pvBuffer[0];
         const bool ttCapture = !bm.isNull() && !bm.isQuiet();
 
         const bool inCheck = !current.Safe && current.isChecked(current.SideToMove);
-        if (!root && inCheck && here.halfmoves >= 100 && !hasLegalMove(ply, gen)) return Ev::checkmate(ply);
-        if (!root && here.halfmoves >= 100) return 0;
+        if (!root && here.halfmoves >= 100) return inCheck && !hasLegalMove(ply, gen) ? Ev::checkmate(ply) : 0;
 
         S.ply[ply + 1].killers[0] = S.ply[ply + 1].killers[1] = Move();
         S.ply[ply + 2].cutoffs = 0;
-        int correction = 0, eval = 0;
-        bool improving = false;
+        int correction = 0, eval = 0, raw = TT::NO_EVAL;
+        bool improving = false, worsening = false;
+        here.inCheck = inCheck;
         if (inCheck) here.eval = NO_EVAL;
         else
         {
-            if (!singular) here.eval = strongEval(ply, correction);
+            if (!singular)
+            {
+                raw = hit && tt.eval != TT::NO_EVAL ? tt.eval : evaluationAt(ply);
+                correction = strongCorrection(ply);
+                here.eval = corrected(ply, raw, correction);
+                if (!hit) TT::strongStore(current.ZobristHash, 0, ply, TT::None, 0, raw, here.ttPv, Move());
+            }
             eval = here.eval;
-            if (hit && TT::cuts(ttType, ttScore, eval, eval + 1) && !Ev::isCheckmate(ttScore)) eval = ttScore;
+            if (hit && TT::cuts(tt.type, tt.score, eval, eval + 1) && !Ev::isCheckmate(tt.score)) eval = tt.score;
             const int before = ply >= 2 && S.ply[ply - 2].eval != NO_EVAL ? S.ply[ply - 2].eval : ply >= 4 ? S.ply[ply - 4].eval : NO_EVAL;
             improving = before != NO_EVAL && here.eval > before;
+            if (ply > 0 && S.ply[ply - 1].eval != NO_EVAL)
+            {
+                worsening = here.eval > 5 - S.ply[ply - 1].eval;                        // the opponent's last move made it worse for them
+                //a quiet move that made the evaluation better than it was: worth trying earlier next time
+                if (Tune::S_EvalHist && !singular && !previous.isNull() && previous.isQuiet())
+                {
+                    const int gain = std::clamp(-(S.ply[ply - 1].eval + here.eval) * Tune::S_EvalHist, -1400, 1400);
+                    learn(S.quiet[current.SideToMove == WHITE ? 1 : 0][threatIndex(ply - 1, previous)][previous.from * 64 + previous.to], gain, Strong::HIST_MAX);
+                }
+            }
         }
         const u64 own = current.SideToMove == WHITE ? current.White : current.Black;
         const bool pieces = (own & ~(current.Pawns | current.Kings)) != 0;
 
+        if (Tune::S_Hindsight && !singular && !root && !inCheck)
+        {
+            if (cameReduced >= 48 && !worsening) d++;                                       // the reduction was too much
+            else if (cameReduced >= 16 && d >= 2 && S.ply[ply - 1].eval != NO_EVAL && here.eval + S.ply[ply - 1].eval > 110) d--;
+        }
+
         if (!pv && !inCheck && !singular)
         {
             //far above beta already: it will hold
-            if (d <= Tune::S_RfpDepth && !Ev::isCheckmate(beta) && eval - Tune::S_Rfp * (d - improving) >= beta && eval < Ev::MaxEval) return (eval + beta) / 2;
+            if (d <= Tune::S_RfpDepth && !(Tune::S_RfpPv && here.ttPv) && !Ev::isCheckmate(beta) && eval < Ev::MaxEval &&
+                eval - Tune::S_Rfp * (d - improving) + (worsening ? Tune::S_RfpWorse : 0) >= beta && eval >= beta && (bm.isNull() || ttCapture || !Tune::S_RfpMove)) return (2 * beta + eval) / 3;
             //far below alpha: only captures could help
-            if (d <= 3 && !Ev::isCheckmate(alpha) && eval + Tune::S_Razor * d + 100 < alpha)
+            if (d <= 4 && !Ev::isCheckmate(alpha) && eval + Tune::S_Razor * d * d + Tune::S_RazorBase < alpha)
             {
                 const int s = strongQuiet(ply, alpha, alpha + 1, gen);
                 if (searchStopped()) return 0;
                 if (s <= alpha) return s;
             }
             //the opponent may move twice, and it still isn't enough
-            if (d >= 3 && eval >= beta && here.eval >= beta - 20 * d + 120 && pieces && !played[ply - 1].isNull() && !Ev::isCheckmate(beta))
+            if (d >= 2 && (cutNode || !Tune::S_NullCut) && eval >= beta && here.eval >= beta - 20 * d + Tune::S_NullMargin && pieces && !previous.isNull() && !Ev::isCheckmate(beta))
             {
                 const int r = Tune::S_NullBase + d / 3 + std::min((eval - beta) / Tune::S_NullDiv, 3);
                 Board& nxt = positions[ply + 1];
@@ -3380,7 +3538,7 @@ private:
                 nxt.Last = Move(); nxt.Safe = true;
                 TT::prefetch(nxt.ZobristHash);
                 played[ply] = Move(); here.cont = Strong::NO_PIECE; S.ply[ply + 1].halfmoves = 0;      // (0: no repetition across a null move)
-                const int s = -strong(ply + 1, d - r, -beta, -beta + 1, !cutNode, gen);
+                const int s = -strong(ply + 1, d - r, -beta, -beta + 1, false, gen);
                 if (searchStopped()) return 0;
                 if (s >= beta)
                 {
@@ -3393,37 +3551,40 @@ private:
                     if (v >= beta) return Ev::isCheckmate(s) ? beta : s;
                 }
             }
-            //a good capture that beats beta by a lot in a shallow search
-            const int high = beta + Tune::S_ProbCut;
-            if (d >= 5 && !Ev::isCheckmate(beta) && !(hit && ttDepth >= d - 3 && ttScore < high))
-            {
-                MoveGen g = gen;
-                const int first = g.collectCaptures(current);
-                scoreCaptures(first, g.next);
-                const u64 test = current.legalityTestMask();
-                for (int i = first; i < g.next; i++)
-                {
-                    pickBest(i, g.next);
-                    const Move m = moves[i];
-                    if (see(current, m) < 0) continue;
-                    if (m.target != P::None && here.eval + SeeValue[m.target >> 2] + 60 < high) continue;
-                    if (!positions[ply + 1].playSearch(current, m, Board::needsTest(m, test), true)) continue;
-                    strongPlayed(ply, m);
-                    int s = -strongQuiet(ply + 1, -high, -high + 1, g);
-                    if (s >= high && !searchStopped()) s = -strong(ply + 1, d - 4, -high, -high + 1, !cutNode, g);
-                    if (searchStopped()) return 0;
-                    if (s >= high) { TT::strongStore(current.ZobristHash, d - 3, ply, TT::GreaterOrEqual, s, m); return s; }
-                }
-            }
         }
-        if (d >= 4 && bm.isNull() && (pv || cutNode) && !singular) d--;             // no idea what to try first: find out with less effort
+        if (d >= Tune::S_IirDepth && bm.isNull() && (pv || cutNode) && !singular) d--;             // no idea what to try first: find out with less effort
 
         Board::CheckInfo ci;
         current.checkInfo(ci);
         const u64 testMask = inCheck ? ~0ULL : current.legalityTestMask(), evade = inCheck ? current.evasionTargets() : ~0ULL;
+
+        //a good capture that beats beta by a lot in a shallower search
+        const int high = beta + Tune::S_ProbCut - (improving ? 30 : 0);
+        if (!pv && !inCheck && !singular && d >= Tune::S_ProbDepth && !Ev::isCheckmate(beta) && !(hit && tt.type != TT::None && tt.score < high))
+        {
+            MoveGen g = gen;
+            const int first = g.collectCaptures(current);
+            scoreCaptures(first, g.next);
+            for (int i = first; i < g.next; i++)
+            {
+                pickBest(i, g.next);
+                const Move m = moves[i];
+                if (!seeAtLeast(current, m, std::max(1, high - here.eval))) continue;
+                if (!positions[ply + 1].playSearch(current, m, Board::needsTest(m, testMask), true)) continue;
+                positions[ply + 1].Safe = Board::givesNoCheck(m, ci);
+                strongPlayed(ply, m);
+                int s = -strongQuiet(ply + 1, -high, -high + 1, g);
+                if (s >= high && !searchStopped() && d > 4) s = -strong(ply + 1, d - 4, -high, -high + 1, !cutNode, g);
+                if (searchStopped()) return 0;
+                if (s >= high) { TT::strongStore(current.ZobristHash, d - 3, ply, TT::GreaterOrEqual, s, raw, here.ttPv, m); return Ev::isCheckmate(s) ? s : s - (high - beta); }
+            }
+        }
+
         const int us = current.SideToMove == WHITE ? 0 : 1, alpha0 = alpha;
         const Move counterMove = ply > 0 ? S.counter[S.ply[ply - 1].cont] : Move();
         Board& nxt = positions[ply + 1];
+        here.threats = attackedBy(current, us != 0);
+        const u32 pawnKey = pawnIndex(current);
         int best = -Ev::CheckmateScore, count = 0, triedQuiets = 0, triedCaptures = 0;
         Move bestMove, quietsTried[64], capturesTried[32];
         const int firstMove = gen.next;
@@ -3447,19 +3608,13 @@ private:
                 pickBest(next, end);
                 order = scores[next]; m = moves[next++];
                 if (m == bm) continue;
-                if (see(current, m) < 0) { moves[badFirst + bad] = m; scores[badFirst + bad] = order; bad++; continue; }
+                if (!seeAtLeast(current, m, -order / 64)) { moves[badFirst + bad] = m; scores[badFirst + bad] = order; bad++; continue; }
             }
             else if (stage == GenQuiets)
             {
                 if (skipQuiets) { stage = Bad; next = badFirst; end = badFirst + bad; continue; }
                 next = gen.collectQuiets(current, evade); end = gen.next;
-                for (int i = next; i < end; i++)
-                {
-                    const Move& q = moves[i];
-                    scores[i] = quietScore(ply, q) + (q == here.killers[0] ? 60000 : q == here.killers[1] ? 50000 : q == counterMove ? 40000 : 0) +
-                                (q.flags >= P::KnightPromotion && q.flags < P::CastleShort ? ((q.flags & 0xE0) == 160 ? 200000 : -200000) : 0) +
-                                (((ci.checkSquares[(q.flags & P::TypeMask) >> 2] >> q.to) & 1) ? 6000 : 0);
-                }
+                scoreStrongQuiets(ply, next, end, ci, counterMove, pawnKey);
                 stage = QuietMoves; continue;
             }
             else if (stage == QuietMoves)
@@ -3477,34 +3632,39 @@ private:
             if (m == excluded) continue;
 
             const bool quiet = m.isQuiet(), noCheck = Board::givesNoCheck(m, ci);
-            const int history = quiet ? quietScore(ply, m) : captureHistory(m);
+            const int history = quiet ? quietScore(ply, m, pawnKey) : captureHistory(m);
             // ---- moves that hardly ever matter are skipped
             if (!root && best > -Ev::CheckmateBase && pieces)
             {
-                const int lmrDepth = std::max(0, d - reduction(d, count + 1) / 16);
+                const int lmrDepth = std::max(0, d - (reduction(d, count + 1) - history * 16 / Tune::S_HistDiv2) / 16);
                 if (quiet)
                 {
                     if (count >= (Tune::S_LmpBase + d * d) / (improving ? 1 : 2)) skipQuiets = true;
-                    if (!inCheck && noCheck && lmrDepth <= 8 && here.eval + Tune::S_FutBase + Tune::S_Fut * lmrDepth + history / 128 <= alpha) { skipQuiets = true; continue; }
-                    if (lmrDepth <= 4 && history < -Tune::S_HistPrune * d) { continue; }
-                    if (m.flags < 32 && lmrDepth <= 8 && see(current, m) < -Tune::S_SeeQuiet * lmrDepth * lmrDepth) continue;
+                    if (!inCheck && noCheck && lmrDepth <= 9 && here.eval + Tune::S_FutBase + Tune::S_Fut * lmrDepth <= alpha) { skipQuiets = true; continue; }
+                    if (lmrDepth <= 5 && history < -Tune::S_HistPrune * d) continue;
+                    if (m.flags < 32 && lmrDepth <= 9 && !seeAtLeast(current, m, -Tune::S_SeeQuiet * lmrDepth * lmrDepth)) continue;
                 }
-                else if (stage == Bad && d <= 8 && see(current, m) < -Tune::S_SeeCapture * d) continue;
+                else
+                {
+                    if (!inCheck && noCheck && lmrDepth <= 6 && stage == Bad && here.eval + Tune::S_FutCapture + Tune::S_FutCapture * lmrDepth + SeeValue[m.target >> 2] <= alpha) continue;
+                    if (stage == Bad && d <= 9 && !seeAtLeast(current, m, -Tune::S_SeeCapture * d)) continue;
+                }
             }
 
             // ---- is the hash move the only good one? Then it is searched deeper
             int extension = 0;
-            if (!root && !singular && m == bm && hit && d >= Tune::S_SingularDepth && ply < 2 * depth && ttDepth >= d - 3 && ttType != TT::LessOrEqual && !Ev::isCheckmate(ttScore))
+            if (!root && !singular && m == bm && hit && d >= Tune::S_SingularDepth + (here.ttPv ? 1 : 0) && ply < 2 * depth && tt.depth >= d - 3 &&
+                (tt.type == TT::Exact || tt.type == TT::GreaterOrEqual) && !Ev::isCheckmate(tt.score))
             {
-                const int target = ttScore - d * Tune::S_Singular / 16;
+                const int target = tt.score - d * (here.ttPv && !pv ? 2 : 1) * Tune::S_Singular / 16;
                 here.excluded = m;
                 const int s = strong(ply, (d - 1) / 2, target - 1, target, cutNode, gen);
                 here.excluded = Move();
                 if (searchStopped()) return 0;
-                if (s < target) extension = !pv && s < target - Tune::S_Double ? 2 : 1;
-                else if (target >= beta) return target;                          // several moves beat beta
-                else if (ttScore >= beta) extension = -2;
-                else if (cutNode) extension = -1;
+                if (s < target) extension = 1 + (!pv && s < target - Tune::S_Double) + (!pv && quiet && s < target - Tune::S_Triple);
+                else if (s >= beta && !Ev::isCheckmate(s)) return s;                          // several moves beat beta
+                else if (tt.score >= beta) extension = -Tune::S_Negative;
+                else if (cutNode) extension = -2;
             }
 
             if (!nxt.playSearch(current, m, Board::needsTest(m, testMask), true)) continue;
@@ -3512,23 +3672,31 @@ private:
             count++;
             strongPlayed(ply, m);
             const i64 nodesBefore = nodes;
-            const int newDepth = d - 1 + extension;
+            int newDepth = d - 1 + extension;
             int s;
-            if (d >= 2 && count > 1 + (pv ? 1 : 0) && (quiet || stage == Bad || cutNode))
+            if (d >= 2 && count > 1 + (root ? 1 : 0))
             {
                 int r = reduction(d, count);
-                if (!quiet) r -= 16;
-                if (pv) r -= 16;
+                if (!quiet) r = r * Tune::S_LmrCapture / 100;
+                if (here.ttPv) r -= Tune::S_LmrPv + (hit && tt.type != TT::None && tt.score > alpha ? 8 : 0);
                 if (cutNode) r += Tune::S_CutNode;
-                if (!improving) r += 12;
-                if (ttCapture && quiet) r += 12;
-                if (!noCheck) r -= 12;
-                if (S.ply[ply + 1].cutoffs > 3) r += 12;
-                if (quiet && order >= 30000) r -= 14;
-                r -= history * 16 / Tune::S_HistDiv;
-                const int reduced = std::clamp(newDepth - r / 16, 1, std::max(1, newDepth));
+                if (!improving) r += Tune::S_LmrImprove;
+                if (ttCapture) r += Tune::S_LmrTTCap;
+                if (!noCheck) r -= Tune::S_LmrCheck;
+                if (S.ply[ply + 1].cutoffs > 2) r += Tune::S_LmrCutoffs;
+                if (quiet && order >= 30000) r -= Tune::S_LmrKiller;
+                r -= std::abs(correction) * Tune::S_LmrCorr / 16;
+                r -= quiet ? history * 16 / Tune::S_HistDiv : history * 16 / (Tune::S_HistDiv / 2);
+                const int reduced = std::clamp(newDepth - r / 16, 1, std::max(1, newDepth + (pv ? 1 : 0)));
+                here.reduced = (newDepth - reduced) * 16;
                 s = -strong(ply + 1, reduced, -alpha - 1, -alpha, true, gen);
-                if (s > alpha && reduced < newDepth && !searchStopped()) s = -strong(ply + 1, newDepth, -alpha - 1, -alpha, !cutNode, gen);
+                here.reduced = 0;
+                if (s > alpha && reduced < newDepth && !searchStopped())
+                {
+                    newDepth += (s > best + Tune::S_Deeper + 2 * newDepth) - (s < best + 8);
+                    if (newDepth > reduced) s = -strong(ply + 1, newDepth, -alpha - 1, -alpha, !cutNode, gen);
+                    if (quiet && !searchStopped() && (s <= alpha || s >= beta)) learnContinuation(ply, m, s <= alpha ? -malusFor(newDepth) : bonusFor(newDepth));
+                }
             }
             else if (!pv || count > 1) s = -strong(ply + 1, newDepth, -alpha - 1, -alpha, !cutNode, gen);
             else s = alpha + 1;
@@ -3547,18 +3715,19 @@ private:
                     if (s >= beta)
                     {
                         here.cutoffs++;
-                        const int bonus = std::min(Tune::S_Bonus * d - 60, 1600);
+                        const int bonus = bonusFor(d + (best > beta + 60 ? 1 : 0)), malus = malusFor(d);
                         if (quiet)
                         {
                             if (here.killers[0] != m) { here.killers[1] = here.killers[0]; here.killers[0] = m; }
                             if (ply > 0) S.counter[S.ply[ply - 1].cont] = m;
                             learnQuiet(ply, m, bonus);
-                            for (int i = 0; i < triedQuiets; i++) learnQuiet(ply, quietsTried[i], -bonus);
+                            for (int i = 0; i < triedQuiets; i++) learnQuiet(ply, quietsTried[i], -malus);
                         }
                         else learn(captureHistory(m), bonus, Strong::HIST_MAX);
-                        for (int i = 0; i < triedCaptures; i++) learn(captureHistory(capturesTried[i]), -bonus, Strong::HIST_MAX);
+                        for (int i = 0; i < triedCaptures; i++) learn(captureHistory(capturesTried[i]), -malus, Strong::HIST_MAX);
                         break;
                     }
+                    if (d > 2 && d < 12 && !Ev::isCheckmate(s) && Tune::S_AlphaDepth) d -= 1;      // the others are less likely to be better still
                     alpha = s;
                 }
             }
@@ -3570,18 +3739,56 @@ private:
         const int type = best >= beta ? TT::GreaterOrEqual : best > alpha0 ? TT::Exact : TT::LessOrEqual;
         if (!singular)
         {
-            TT::strongStore(current.ZobristHash, d, ply, type, best, bestMove);
+            //nothing worked here: the move that led to this position was a good one
+            if (type == TT::LessOrEqual && !previous.isNull() && previous.isQuiet() && Tune::S_PriorBonus) learnQuiet(ply - 1, previous, bonusFor(d) * Tune::S_PriorBonus / 100);
+            if (type == TT::LessOrEqual) here.ttPv = here.ttPv || (ply > 0 && S.ply[ply - 1].ttPv && d > 3);
+            TT::strongStore(current.ZobristHash, d, ply, type, best, raw, here.ttPv, bestMove);
             //what did the evaluation miss here? (only what the search says for sure, and not what a capture wins)
             if (!inCheck && (bestMove.isNull() || bestMove.isQuiet()) && !Ev::isCheckmate(best) &&
                 (type == TT::Exact || (type == TT::GreaterOrEqual ? best > here.eval : best < here.eval)))
-            {
-                const int bonus = std::clamp((best - here.eval) * d / 8, -Strong::CORR_MAX / 4, Strong::CORR_MAX / 4);
-                learn(S.corrPawn[us][pawnIndex(current)], bonus, Strong::CORR_MAX);
-                learn(S.corrPieces[us][0][piecesIndex(current, current.White)], bonus, Strong::CORR_MAX);
-                learn(S.corrPieces[us][1][piecesIndex(current, current.Black)], bonus, Strong::CORR_MAX);
-            }
+                learnCorrection(ply, (best - here.eval) * d / 8);
         }
         return best;
+    }
+
+    void learnContinuation(int ply, const Move& m, int bonus)
+    {
+        Strong& S = *strongState;
+        const int pt = pieceTo(m);
+        if (ply > 0) learn(S.cont[S.ply[ply - 1].cont][pt], bonus, Strong::HIST_MAX);
+        if (ply > 1) learn(S.cont[S.ply[ply - 2].cont][pt], bonus, Strong::HIST_MAX);
+    }
+
+    void scoreStrongQuiets(int ply, int first, int end, const Board::CheckInfo& ci, const Move& counterMove, u32 pawnKey)
+    {
+        const Strong::Ply& here = strongState->ply[ply];
+        const Board& b = positions[ply];
+        const bool white = b.SideToMove == WHITE;
+        const u64 enemy = white ? b.Black : b.White, occ = b.White | b.Black, p = b.Pawns & enemy;
+        //squares where a piece is attacked by a less valuable one: [knight / bishop, rook, queen]
+        u64 lesser[3];
+        lesser[0] = !white ? ((p & 0xFEFEFEFEFEFEFEFEULL) << 7) | ((p & 0x7F7F7F7F7F7F7F7FULL) << 9) : ((p & 0xFEFEFEFEFEFEFEFEULL) >> 9) | ((p & 0x7F7F7F7F7F7F7F7FULL) >> 7);
+        lesser[1] = lesser[0];
+        for (u64 x = b.Knights & enemy; x; x = ClearLSB(x)) lesser[1] |= KnightTargets[LSB(x)];
+        for (u64 x = b.Bishops & enemy; x; x = ClearLSB(x)) lesser[1] |= GetBishopTargets(occ, LSB(x));
+        lesser[2] = lesser[1];
+        for (u64 x = b.Rooks & enemy; x; x = ClearLSB(x)) lesser[2] |= GetRookTargets(occ, LSB(x));
+        for (int i = first; i < end; i++)
+        {
+            const Move& q = moves[i];
+            const int type = (q.flags & P::TypeMask) >> 2;
+            int s = quietScore(ply, q, pawnKey);
+            if (q == here.killers[0]) s += 60000; else if (q == here.killers[1]) s += 50000; else if (q == counterMove) s += 40000;
+            if (q.flags >= P::KnightPromotion && q.flags < P::CastleShort) s += (q.flags & 0xE0) == 160 ? 200000 : -200000;
+            if ((ci.checkSquares[type] >> q.to) & 1) s += Tune::S_OrderCheck * 100;
+            if (type >= 2 && type <= 5)
+            {
+                static const int worth[6] = { 0, 0, 40, 40, 70, 110 };
+                const u64 t = lesser[type <= 3 ? 0 : type - 3];
+                s += (((t >> q.from) & 1) - ((t >> q.to) & 1)) * worth[type] * Tune::S_OrderThreat;
+            }
+            scores[i] = s;
+        }
     }
 
     static constexpr int NO_EVAL = 1 << 20;
@@ -4240,7 +4447,7 @@ private:
         bool open = true;
         for (const Move& mv : publishedPV) if (!(open = extend(mv))) break;
         Move m;
-        while (open && (int)full.size() < depth && TT::getBestMove(position, m) && MoveGen::fits(position, m)) open = extend(m);
+        while (open && (int)full.size() < depth && (strong ? TT::strongBestMove(position, m) : TT::getBestMove(position, m) && MoveGen::fits(position, m))) open = extend(m);
 
         int t = time.elapsed();
         i64 nodes = totalNodes();
@@ -4876,7 +5083,10 @@ int run(const char* arch)
 
 #endif   // CHESSICAL_BODY
 
-#if __INCLUDE_LEVEL__ == 0   // (this file includes itself, see the top)
+#ifndef CHESSICAL_LEVEL    // (a tool that includes this file defines it as 1, see tools/)
+#define CHESSICAL_LEVEL 0
+#endif
+#if __INCLUDE_LEVEL__ == CHESSICAL_LEVEL   // (this file includes itself, see the top)
 // ------------------------------------------------------------------------------------------------
 //  The evaluation network: size, tables, features, bias, output weights (format: Ev::readNetwork), trained on games that
 //  Chessical played against itself
