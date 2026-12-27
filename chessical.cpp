@@ -132,6 +132,7 @@
 #include <bit>
 #include <chrono>
 #include <climits>
+#include <cmath>
 #include <condition_variable>
 #include <cstdint>
 #include <cstdio>
@@ -319,6 +320,15 @@ namespace Tune
     CHESSICAL_TUNABLE MovesToGo = 40;       // without "movestogo": the target is the time left divided by this (+ increment)
     CHESSICAL_TUNABLE TimeStart = 200;      // with an increment the next iteration may be expected to end at this % of the target
     CHESSICAL_TUNABLE TimeHard = 300;       // hard limit in % of the target
+    // the selective search (Searcher::strong). These do change scores: that search isn't exact
+#define CHESSICAL_STRONG_TUNABLES(X) \
+    X(RfpDepth, 8) X(Rfp, 75) X(Razor, 200) X(NullBase, 4) X(NullDiv, 200) X(ProbCut, 180) \
+    X(LmrBase, 80) X(LmrDiv, 230) X(LmpBase, 4) X(FutBase, 90) X(Fut, 90) X(HistPrune, 3500) X(HistDiv, 9000) \
+    X(SeeQuiet, 25) X(SeeCapture, 90) X(SingularDepth, 7) X(Singular, 24) X(Double, 25) X(CutNode, 24) \
+    X(Bonus, 170) X(Corr, 64) X(Window, 14) X(TimeDiv, 24) X(TimeSoft, 70)
+#define X(name, value) CHESSICAL_TUNABLE S_##name = value;
+    CHESSICAL_STRONG_TUNABLES(X)
+#undef X
 }
 
 static const char* NAME_VERSION = "Chessical 2.0";
@@ -1935,6 +1945,39 @@ namespace TT
     }
 }
 
+namespace TT   // for the selective search: results of any depth and any point of the game count
+{
+    inline bool cuts(int type, int score, int alpha, int beta) { return type == Exact || (type == GreaterOrEqual ? score >= beta : score <= alpha); }
+    inline bool strongProbe(u64 hash, int ply, Move& bestMove, int& score, int& depth, int& type)
+    {
+        u64 data;
+        if (!find(hash, data)) return false;
+        bestMove = dMove(data); score = adjustMateDistance(dScore(data), -ply); depth = dDepth(data); type = dType(data);
+        return true;
+    }
+    static void strongStore(u64 hash, int depth, int ply, int type, int score, Move bestMove)
+    {
+        Bucket* b = bucket(hash);
+        Entry* e = nullptr;
+        int worst = INT_MAX;
+        for (int i = 0; i < WAYS; i++)
+        {
+            const u64 d = b->e[i].data.load(std::memory_order_relaxed);
+            if ((b->e[i].key.load(std::memory_order_relaxed) ^ d) == hash)
+            {
+                if (bestMove.isNull()) bestMove = dMove(d);
+                if (type != Exact && dGen(d) == generation && dDepth(d) > depth + 3) return;      // that one says more
+                e = &b->e[i]; break;
+            }
+            const int value = dDepth(d) - 4 * (int)std::min<u64>((generation - dGen(d)) & GEN_MAX, 60);
+            if (value < worst) { worst = value; e = &b->e[i]; }
+        }
+        const u64 data = pack(bestMove, adjustMateDistance(score, ply), std::clamp(depth, 0, MAX_DEPTH), type);
+        e->data.store(data, std::memory_order_relaxed);
+        e->key.store(hash ^ data, std::memory_order_relaxed);
+    }
+}
+
 inline void ttPrefetch(u64 hash) { TT::prefetch(hash); }
 
 // ------------------------------------------------------------------------------------------------
@@ -2072,6 +2115,7 @@ public:
         std::fill(played, played + MAX_PLY + 1, Move());
         killFunc = nullptr; killAborted = false; killQuery = 0;
         fromTT = false; abortPly = NO_ABORT;
+        selective = false;
     }
 
     Move bestMove() const { return pvBuffer[0]; }
@@ -2099,6 +2143,7 @@ public:
     //searches the next iteration (depth + 1). killFn is polled every QUERY_INTERVAL nodes.
     void searchDeeper(std::function<bool()> killFn = nullptr)
     {
+        if (selective) { strongDeeper(std::move(killFn)); return; }
         storePVinTT();
         depth++;
         killers.expand(depth);
@@ -3004,6 +3049,517 @@ private:
         if (!movesPlayed) return Ev::checkmate(ply);
         return alpha;
     }
+
+    // ============================================================================================
+    //  The selective search ("Search Strong"). It is built for playing games, not for exact values: it guesses which
+    //  moves can't matter and searches those less deeply or not at all. Nothing of it runs in the exact mode, and nothing
+    //  above is changed by it; it shares the board, the move generator, the evaluation and the hash table.
+    // ============================================================================================
+public:
+    struct Strong
+    {
+        static constexpr int NO_PIECE = 768, HIST_MAX = 16384, CORR_SIZE = 1 << 14, CORR_MAX = 1024;
+        struct Ply { int eval = 0, halfmoves = 0, cont = NO_PIECE, pvLength = 0, cutoffs = 0; Move excluded, killers[2]; Move pv[MAX_PLY + 1]; };
+        Ply ply[MAX_PLY + 3];
+        int16_t quiet[2][64 * 64], capture[12][64][8];
+        int16_t cont[769][768];                 // [piece and square of an earlier move][of this one]
+        int16_t corrPawn[2][CORR_SIZE], corrPieces[2][2][CORR_SIZE];   // how far the evaluation was off in similar positions
+        Move counter[769];
+        u64 game = ~0ULL;                       // the game all this was learned in
+        Move rootBest;                          // the best move of the running iteration so far (null: none has proven better)
+        void forget() { std::memset((void*)quiet, 0, sizeof quiet); std::memset((void*)capture, 0, sizeof capture); std::memset((void*)cont, 0, sizeof cont);
+                        std::memset((void*)corrPawn, 0, sizeof corrPawn); std::memset((void*)corrPieces, 0, sizeof corrPieces); for (auto& c : counter) c = Move(); }
+    };
+
+    //called after reset(): this search is a selective one. rootHalfmoves: for the 50-move rule
+    void makeSelective(int rootHalfmoves)
+    {
+        if (!strongState) strongState = std::make_unique<Strong>();
+        Strong& S = *strongState;
+        if (S.game != TT::gameKey) { S.forget(); S.game = TT::gameKey; }
+        for (auto& p : S.ply) { p.excluded = p.killers[0] = p.killers[1] = Move(); p.cont = Strong::NO_PIECE; p.cutoffs = 0; }
+        S.ply[0].halfmoves = rootHalfmoves;
+        S.rootBest = Move();
+        selective = true;
+        parallel = false;       // (the threads only share the hash table)
+    }
+    //the search was stopped in the middle of an iteration: a move that had already proven better, or none
+    Move unfinishedBest() const { return selective ? strongState->rootBest : Move(); }
+
+private:
+    std::unique_ptr<Strong> strongState;
+    bool selective = false;
+
+    static int reduction(int d, int n)
+    {
+        struct Table { u8 r[64][64]; Table() { for (int i = 0; i < 64; i++) for (int j = 0; j < 64; j++)
+            r[i][j] = i && j ? (u8)(16 * (Tune::S_LmrBase / 100.0 + std::log(i) * std::log(j) * 100.0 / Tune::S_LmrDiv)) : 0; } };
+        static const Table t;
+        return t.r[std::min(d, 63)][std::min(n, 63)];       // in 16ths of a ply
+    }
+    static inline int pieceTo(const Move& m) { return ((m.flags & P::ColorMask) == P::White ? 0 : 384) + ((((m.flags & P::TypeMask) >> 2) - 1) << 6) + m.to; }
+    static inline void learn(int16_t& h, int bonus, int max) { h = (int16_t)(h + bonus - h * std::abs(bonus) / max); }
+    static inline u32 mix(u64 a) { return (u32)((a * 0x9E3779B97F4A7C15ULL) >> 50); }
+    static inline u64 fold(u64 a, u64 b) { return (a ^ (b >> 31)) * 0xD6E8FEB86659FD93ULL + b; }
+    static u32 pawnIndex(const Board& b) { return mix(fold(b.Pawns & b.White, b.Pawns & b.Black)); }
+    static u32 piecesIndex(const Board& b, u64 side) { return mix(fold(fold(fold(b.Knights & side, b.Bishops & side), fold(b.Rooks & side, b.Queens & side)), b.Kings & side)); }
+
+    inline bool searchStopped() const { return abortPly != NO_ABORT || nodes >= maxNodes; }
+
+    int strongCorrection(const Board& b) const
+    {
+        const Strong& S = *strongState;
+        const int us = b.SideToMove == WHITE ? 0 : 1;
+        return (S.corrPawn[us][pawnIndex(b)] + S.corrPieces[us][0][piecesIndex(b, b.White)] + S.corrPieces[us][1][piecesIndex(b, b.Black)]) * Tune::S_Corr / 1024;
+    }
+    int strongEval(int ply, int& correction)
+    {
+        const int raw = evaluationAt(ply);
+        correction = strongCorrection(positions[ply]);
+        return std::clamp(raw * (200 - strongState->ply[ply].halfmoves) / 200 + correction, -Ev::MaxEval, Ev::MaxEval);
+    }
+
+    //the same position earlier on this path or in the game, 50 moves without progress, or nobody can win
+    bool strongDraw(int ply) const
+    {
+        const Board& b = positions[ply];
+        if (gameHistory->contains(b.ZobristHash)) return true;
+        const int reach = std::min(strongState->ply[ply].halfmoves, ply);
+        for (int i = 4; i <= reach; i += 2) if (positions[ply - i].ZobristHash == b.ZobristHash) return true;
+        if (!(b.Pawns | b.Rooks | b.Queens) && std::popcount(b.Knights | b.Bishops) <= 1) return true;
+        return false;
+    }
+
+    inline void strongPlayed(int ply, const Move& m)
+    {
+        auto* p = strongState->ply;
+        played[ply] = m;
+        p[ply].cont = pieceTo(m);
+        p[ply + 1].halfmoves = m.isQuiet() && (m.flags & P::TypeMask) != P::Pawn ? p[ply].halfmoves + 1 : 0;
+    }
+
+    inline int quietScore(int ply, const Move& m) const
+    {
+        const Strong& S = *strongState;
+        const int pt = pieceTo(m);
+        int s = S.quiet[positions[ply].SideToMove == WHITE ? 0 : 1][m.from * 64 + m.to];
+        if (ply > 0) s += S.cont[S.ply[ply - 1].cont][pt];
+        if (ply > 1) s += S.cont[S.ply[ply - 2].cont][pt];
+        if (ply > 3) s += S.cont[S.ply[ply - 4].cont][pt] / 2;
+        return s;
+    }
+    void learnQuiet(int ply, const Move& m, int bonus)
+    {
+        Strong& S = *strongState;
+        const int pt = pieceTo(m);
+        learn(S.quiet[positions[ply].SideToMove == WHITE ? 0 : 1][m.from * 64 + m.to], bonus, Strong::HIST_MAX);
+        if (ply > 0) learn(S.cont[S.ply[ply - 1].cont][pt], bonus, Strong::HIST_MAX);
+        if (ply > 1) learn(S.cont[S.ply[ply - 2].cont][pt], bonus, Strong::HIST_MAX);
+        if (ply > 3) learn(S.cont[S.ply[ply - 4].cont][pt], bonus, Strong::HIST_MAX);
+    }
+    inline int16_t& captureHistory(const Move& m) { return strongState->capture[pieceTo(m) >> 6][m.to][m.target >> 2]; }
+
+    int strongQuiet(int ply, int alpha, int beta, MoveGen gen)
+    {
+        const Board& current = positions[ply];
+        const bool pv = beta - alpha > 1;
+        if (pv) strongState->ply[ply].pvLength = 0;
+        nodes++;
+        if (forcedCut(ply)) return evaluationAt(ply);
+        if (strongDraw(ply)) return 0;
+
+        Move bm; int ttScore = 0, ttDepth = 0, ttType = 0;
+        const bool hit = TT::strongProbe(current.ZobristHash, ply, bm, ttScore, ttDepth, ttType);
+        if (hit && !pv && TT::cuts(ttType, ttScore, alpha, beta)) return ttScore;
+
+        const bool inCheck = !current.Safe && current.isChecked(current.SideToMove);
+        const int alpha0 = alpha;
+        Board& nxt = positions[ply + 1];
+        int best = -Ev::CheckmateScore;
+        Move bestMove;
+
+        if (inCheck)
+        {
+            const u64 evade = current.evasionTargets();
+            const int first = gen.collectCaptures(current, evade);
+            scoreCaptures(first, gen.next);
+            for (int i = first; i < gen.next; i++) scores[i] += 1 << 20;
+            const int q = gen.collectQuiets(current, evade);
+            for (int i = q; i < gen.next; i++) scores[i] = quietScore(ply, moves[i]);
+            bool any = false;
+            for (int i = first; i < gen.next; i++)
+            {
+                pickBest(i, gen.next);
+                const Move m = moves[i];
+                if (best > -Ev::CheckmateBase && i >= q && any) break;              // one quiet way out that isn't mate is enough
+                if (!nxt.playSearch(current, m, true, true)) continue;
+                any = true;
+                strongPlayed(ply, m);
+                const int s = -strongQuiet(ply + 1, -beta, -alpha, gen);
+                if (searchStopped()) return 0;
+                if (s > best) { best = s; if (s > alpha) { alpha = s; bestMove = m; if (pv) strongPV(ply, m); if (s >= beta) break; } }
+            }
+            if (!any) return Ev::checkmate(ply);
+        }
+        else
+        {
+            int correction;
+            best = strongEval(ply, correction);
+            if (hit && TT::cuts(ttType, ttScore, best, best + 1) && !Ev::isCheckmate(ttScore)) best = ttScore;
+            if (best >= beta) return best;
+            if (best > alpha) alpha = best;
+
+            Board::CheckInfo ci;
+            current.checkInfo(ci);
+            Board::LeafView view(*this, current, ply, std::max(-Ev::MaxEval, alpha - correction - 30));     // (a margin: that evaluation isn't corrected)
+            const int first = leafCaptures(current, gen, view, ci), end = gen.next;
+            const u64 testMask = current.legalityTestMask();
+            for (int i = first; i < end; i++)
+            {
+                pickBest(i, end);
+                const Move m = moves[i];
+                const bool noCheck = Board::givesNoCheck(m, ci);
+                if (noCheck && view.atMostAlpha(tablesAfter(scores[i]), m)) continue;
+                if (see(current, m) < 0) continue;
+                if (!nxt.playSearch(current, m, Board::needsTest(m, testMask), true)) continue;
+                nxt.Safe = noCheck;
+                strongPlayed(ply, m);
+                const int s = -strongQuiet(ply + 1, -beta, -alpha, gen);
+                if (searchStopped()) return 0;
+                if (s > best) { best = s; if (s > alpha) { alpha = s; bestMove = m; if (pv) strongPV(ply, m); if (s >= beta) break; } }
+            }
+        }
+        TT::strongStore(current.ZobristHash, 0, ply, best >= beta ? TT::GreaterOrEqual : best > alpha0 ? TT::Exact : TT::LessOrEqual, best, bestMove);
+        return best;
+    }
+
+    inline void strongPV(int ply, const Move& m)
+    {
+        Strong::Ply& p = strongState->ply[ply], & c = strongState->ply[ply + 1];
+        p.pv[0] = m;
+        const int n = std::min(c.pvLength, MAX_PLY - 1);
+        std::copy(c.pv, c.pv + n, p.pv + 1);
+        p.pvLength = n + 1;
+    }
+
+    int strong(int ply, int d, int alpha, int beta, bool cutNode, MoveGen gen)
+    {
+        if (d <= 0) return strongQuiet(ply, alpha, beta, gen);
+        Strong& S = *strongState;
+        Strong::Ply& here = S.ply[ply];
+        const Board& current = positions[ply];
+        const bool pv = beta - alpha > 1, root = ply == 0;
+        const Move excluded = here.excluded;
+        const bool singular = !excluded.isNull();
+        if (pv) here.pvLength = 0;
+        nodes++;
+        if (forcedCut(ply)) return evaluationAt(ply);
+        if (!root)
+        {
+            if (strongDraw(ply)) return 0;
+            alpha = std::max(alpha, Ev::checkmate(ply));
+            beta = std::min(beta, -Ev::checkmate(ply + 1));
+            if (alpha >= beta) return alpha;
+        }
+
+        Move bm; int ttScore = 0, ttDepth = 0, ttType = 0;
+        const bool hit = !singular && TT::strongProbe(current.ZobristHash, ply, bm, ttScore, ttDepth, ttType);
+        if (hit && !pv && ttDepth >= d && here.halfmoves < 90 && TT::cuts(ttType, ttScore, alpha, beta)) return ttScore;
+        if (!bm.isNull() && !MoveGen::fits(current, bm)) bm = Move();
+        if (root && pvBuffer[0].isNull() == false && bm.isNull()) bm = pvBuffer[0];
+        const bool ttCapture = !bm.isNull() && !bm.isQuiet();
+
+        const bool inCheck = !current.Safe && current.isChecked(current.SideToMove);
+        if (!root && inCheck && here.halfmoves >= 100 && !hasLegalMove(ply, gen)) return Ev::checkmate(ply);
+        if (!root && here.halfmoves >= 100) return 0;
+
+        S.ply[ply + 1].killers[0] = S.ply[ply + 1].killers[1] = Move();
+        S.ply[ply + 2].cutoffs = 0;
+        int correction = 0, eval = 0;
+        bool improving = false;
+        if (inCheck) here.eval = NO_EVAL;
+        else
+        {
+            if (!singular) here.eval = strongEval(ply, correction);
+            eval = here.eval;
+            if (hit && TT::cuts(ttType, ttScore, eval, eval + 1) && !Ev::isCheckmate(ttScore)) eval = ttScore;
+            const int before = ply >= 2 && S.ply[ply - 2].eval != NO_EVAL ? S.ply[ply - 2].eval : ply >= 4 ? S.ply[ply - 4].eval : NO_EVAL;
+            improving = before != NO_EVAL && here.eval > before;
+        }
+        const u64 own = current.SideToMove == WHITE ? current.White : current.Black;
+        const bool pieces = (own & ~(current.Pawns | current.Kings)) != 0;
+
+        if (!pv && !inCheck && !singular)
+        {
+            //far above beta already: it will hold
+            if (d <= Tune::S_RfpDepth && !Ev::isCheckmate(beta) && eval - Tune::S_Rfp * (d - improving) >= beta && eval < Ev::MaxEval) return (eval + beta) / 2;
+            //far below alpha: only captures could help
+            if (d <= 3 && !Ev::isCheckmate(alpha) && eval + Tune::S_Razor * d + 100 < alpha)
+            {
+                const int s = strongQuiet(ply, alpha, alpha + 1, gen);
+                if (searchStopped()) return 0;
+                if (s <= alpha) return s;
+            }
+            //the opponent may move twice, and it still isn't enough
+            if (d >= 3 && eval >= beta && here.eval >= beta - 20 * d + 120 && pieces && !played[ply - 1].isNull() && !Ev::isCheckmate(beta))
+            {
+                const int r = Tune::S_NullBase + d / 3 + std::min((eval - beta) / Tune::S_NullDiv, 3);
+                Board& nxt = positions[ply + 1];
+                needNet(ply);
+                nxt = current;
+                nxt.SideToMove = -current.SideToMove;
+                nxt.ZobristHash ^= ZobristSide;
+                if (nxt.EnPassant) { nxt.ZobristHash ^= ZobristFlags[LSB(nxt.EnPassant)]; nxt.EnPassant = 0; }
+                nxt.Last = Move(); nxt.Safe = true;
+                TT::prefetch(nxt.ZobristHash);
+                played[ply] = Move(); here.cont = Strong::NO_PIECE; S.ply[ply + 1].halfmoves = 0;      // (0: no repetition across a null move)
+                const int s = -strong(ply + 1, d - r, -beta, -beta + 1, !cutNode, gen);
+                if (searchStopped()) return 0;
+                if (s >= beta)
+                {
+                    if (d < 14) return Ev::isCheckmate(s) ? beta : s;
+                    const Move keep = played[ply - 1];
+                    played[ply - 1] = Move();                                    // deep down: check it without a null move here
+                    const int v = strong(ply, d - r, beta - 1, beta, false, gen);
+                    played[ply - 1] = keep;
+                    if (searchStopped()) return 0;
+                    if (v >= beta) return Ev::isCheckmate(s) ? beta : s;
+                }
+            }
+            //a good capture that beats beta by a lot in a shallow search
+            const int high = beta + Tune::S_ProbCut;
+            if (d >= 5 && !Ev::isCheckmate(beta) && !(hit && ttDepth >= d - 3 && ttScore < high))
+            {
+                MoveGen g = gen;
+                const int first = g.collectCaptures(current);
+                scoreCaptures(first, g.next);
+                const u64 test = current.legalityTestMask();
+                for (int i = first; i < g.next; i++)
+                {
+                    pickBest(i, g.next);
+                    const Move m = moves[i];
+                    if (see(current, m) < 0) continue;
+                    if (m.target != P::None && here.eval + SeeValue[m.target >> 2] + 60 < high) continue;
+                    if (!positions[ply + 1].playSearch(current, m, Board::needsTest(m, test), true)) continue;
+                    strongPlayed(ply, m);
+                    int s = -strongQuiet(ply + 1, -high, -high + 1, g);
+                    if (s >= high && !searchStopped()) s = -strong(ply + 1, d - 4, -high, -high + 1, !cutNode, g);
+                    if (searchStopped()) return 0;
+                    if (s >= high) { TT::strongStore(current.ZobristHash, d - 3, ply, TT::GreaterOrEqual, s, m); return s; }
+                }
+            }
+        }
+        if (d >= 4 && bm.isNull() && (pv || cutNode) && !singular) d--;             // no idea what to try first: find out with less effort
+
+        Board::CheckInfo ci;
+        current.checkInfo(ci);
+        const u64 testMask = inCheck ? ~0ULL : current.legalityTestMask(), evade = inCheck ? current.evasionTargets() : ~0ULL;
+        const int us = current.SideToMove == WHITE ? 0 : 1, alpha0 = alpha;
+        const Move counterMove = ply > 0 ? S.counter[S.ply[ply - 1].cont] : Move();
+        Board& nxt = positions[ply + 1];
+        int best = -Ev::CheckmateScore, count = 0, triedQuiets = 0, triedCaptures = 0;
+        Move bestMove, quietsTried[64], capturesTried[32];
+        const int firstMove = gen.next;
+        int next = firstMove, end = firstMove, badFirst = 0, bad = 0;
+        enum { Hash, GenCaptures, GoodCaptures, GenQuiets, QuietMoves, Bad, Done } stage = bm.isNull() ? GenCaptures : Hash;
+        bool skipQuiets = false;
+
+        while (stage != Done)
+        {
+            Move m; int order = 0;
+            if (stage == Hash) { m = bm; stage = GenCaptures; }
+            else if (stage == GenCaptures)
+            {
+                next = badFirst = gen.collectCaptures(current, evade); end = gen.next;
+                for (int i = next; i < end; i++) scores[i] = SeeValue[moves[i].target >> 2] * 16 + captureHistory(moves[i]) + (moves[i].flags >= P::KnightPromotion ? ((moves[i].flags & 0xE0) == 160 ? 20000 : -30000) : 0);
+                stage = GoodCaptures; continue;
+            }
+            else if (stage == GoodCaptures)
+            {
+                if (next == end) { stage = GenQuiets; continue; }
+                pickBest(next, end);
+                order = scores[next]; m = moves[next++];
+                if (m == bm) continue;
+                if (see(current, m) < 0) { moves[badFirst + bad] = m; scores[badFirst + bad] = order; bad++; continue; }
+            }
+            else if (stage == GenQuiets)
+            {
+                if (skipQuiets) { stage = Bad; next = badFirst; end = badFirst + bad; continue; }
+                next = gen.collectQuiets(current, evade); end = gen.next;
+                for (int i = next; i < end; i++)
+                {
+                    const Move& q = moves[i];
+                    scores[i] = quietScore(ply, q) + (q == here.killers[0] ? 60000 : q == here.killers[1] ? 50000 : q == counterMove ? 40000 : 0) +
+                                (q.flags >= P::KnightPromotion && q.flags < P::CastleShort ? ((q.flags & 0xE0) == 160 ? 200000 : -200000) : 0) +
+                                (((ci.checkSquares[(q.flags & P::TypeMask) >> 2] >> q.to) & 1) ? 6000 : 0);
+                }
+                stage = QuietMoves; continue;
+            }
+            else if (stage == QuietMoves)
+            {
+                if (next == end || skipQuiets) { stage = Bad; next = badFirst; end = badFirst + bad; continue; }
+                pickBest(next, end);
+                order = scores[next]; m = moves[next++];
+                if (m == bm) continue;
+            }
+            else
+            {
+                if (next == end) { stage = Done; continue; }
+                order = scores[next]; m = moves[next++];
+            }
+            if (m == excluded) continue;
+
+            const bool quiet = m.isQuiet(), noCheck = Board::givesNoCheck(m, ci);
+            const int history = quiet ? quietScore(ply, m) : captureHistory(m);
+            // ---- moves that hardly ever matter are skipped
+            if (!root && best > -Ev::CheckmateBase && pieces)
+            {
+                const int lmrDepth = std::max(0, d - reduction(d, count + 1) / 16);
+                if (quiet)
+                {
+                    if (count >= (Tune::S_LmpBase + d * d) / (improving ? 1 : 2)) skipQuiets = true;
+                    if (!inCheck && noCheck && lmrDepth <= 8 && here.eval + Tune::S_FutBase + Tune::S_Fut * lmrDepth + history / 128 <= alpha) { skipQuiets = true; continue; }
+                    if (lmrDepth <= 4 && history < -Tune::S_HistPrune * d) { continue; }
+                    if (m.flags < 32 && lmrDepth <= 8 && see(current, m) < -Tune::S_SeeQuiet * lmrDepth * lmrDepth) continue;
+                }
+                else if (stage == Bad && d <= 8 && see(current, m) < -Tune::S_SeeCapture * d) continue;
+            }
+
+            // ---- is the hash move the only good one? Then it is searched deeper
+            int extension = 0;
+            if (!root && !singular && m == bm && hit && d >= Tune::S_SingularDepth && ply < 2 * depth && ttDepth >= d - 3 && ttType != TT::LessOrEqual && !Ev::isCheckmate(ttScore))
+            {
+                const int target = ttScore - d * Tune::S_Singular / 16;
+                here.excluded = m;
+                const int s = strong(ply, (d - 1) / 2, target - 1, target, cutNode, gen);
+                here.excluded = Move();
+                if (searchStopped()) return 0;
+                if (s < target) extension = !pv && s < target - Tune::S_Double ? 2 : 1;
+                else if (target >= beta) return target;                          // several moves beat beta
+                else if (ttScore >= beta) extension = -2;
+                else if (cutNode) extension = -1;
+            }
+
+            if (!nxt.playSearch(current, m, Board::needsTest(m, testMask), true)) continue;
+            nxt.Safe = noCheck;
+            count++;
+            strongPlayed(ply, m);
+            const i64 nodesBefore = nodes;
+            const int newDepth = d - 1 + extension;
+            int s;
+            if (d >= 2 && count > 1 + (pv ? 1 : 0) && (quiet || stage == Bad || cutNode))
+            {
+                int r = reduction(d, count);
+                if (!quiet) r -= 16;
+                if (pv) r -= 16;
+                if (cutNode) r += Tune::S_CutNode;
+                if (!improving) r += 12;
+                if (ttCapture && quiet) r += 12;
+                if (!noCheck) r -= 12;
+                if (S.ply[ply + 1].cutoffs > 3) r += 12;
+                if (quiet && order >= 30000) r -= 14;
+                r -= history * 16 / Tune::S_HistDiv;
+                const int reduced = std::clamp(newDepth - r / 16, 1, std::max(1, newDepth));
+                s = -strong(ply + 1, reduced, -alpha - 1, -alpha, true, gen);
+                if (s > alpha && reduced < newDepth && !searchStopped()) s = -strong(ply + 1, newDepth, -alpha - 1, -alpha, !cutNode, gen);
+            }
+            else if (!pv || count > 1) s = -strong(ply + 1, newDepth, -alpha - 1, -alpha, !cutNode, gen);
+            else s = alpha + 1;
+            if (pv && !searchStopped() && (count == 1 || s > alpha)) s = -strong(ply + 1, newDepth, -beta, -alpha, false, gen);
+            if (searchStopped()) return 0;
+            if (root) rootNodes[m.from * 64 + m.to] += nodes - nodesBefore;
+
+            if (s > best)
+            {
+                best = s;
+                if (s > alpha)
+                {
+                    bestMove = m;
+                    if (root) S.rootBest = m;
+                    if (pv) strongPV(ply, m);
+                    if (s >= beta)
+                    {
+                        here.cutoffs++;
+                        const int bonus = std::min(Tune::S_Bonus * d - 60, 1600);
+                        if (quiet)
+                        {
+                            if (here.killers[0] != m) { here.killers[1] = here.killers[0]; here.killers[0] = m; }
+                            if (ply > 0) S.counter[S.ply[ply - 1].cont] = m;
+                            learnQuiet(ply, m, bonus);
+                            for (int i = 0; i < triedQuiets; i++) learnQuiet(ply, quietsTried[i], -bonus);
+                        }
+                        else learn(captureHistory(m), bonus, Strong::HIST_MAX);
+                        for (int i = 0; i < triedCaptures; i++) learn(captureHistory(capturesTried[i]), -bonus, Strong::HIST_MAX);
+                        break;
+                    }
+                    alpha = s;
+                }
+            }
+            if (quiet) { if (triedQuiets < 64) quietsTried[triedQuiets++] = m; }
+            else if (triedCaptures < 32) capturesTried[triedCaptures++] = m;
+        }
+        if (count == 0) return singular ? alpha : inCheck ? Ev::checkmate(ply) : 0;
+
+        const int type = best >= beta ? TT::GreaterOrEqual : best > alpha0 ? TT::Exact : TT::LessOrEqual;
+        if (!singular)
+        {
+            TT::strongStore(current.ZobristHash, d, ply, type, best, bestMove);
+            //what did the evaluation miss here? (only what the search says for sure, and not what a capture wins)
+            if (!inCheck && (bestMove.isNull() || bestMove.isQuiet()) && !Ev::isCheckmate(best) &&
+                (type == TT::Exact || (type == TT::GreaterOrEqual ? best > here.eval : best < here.eval)))
+            {
+                const int bonus = std::clamp((best - here.eval) * d / 8, -Strong::CORR_MAX / 4, Strong::CORR_MAX / 4);
+                learn(S.corrPawn[us][pawnIndex(current)], bonus, Strong::CORR_MAX);
+                learn(S.corrPieces[us][0][piecesIndex(current, current.White)], bonus, Strong::CORR_MAX);
+                learn(S.corrPieces[us][1][piecesIndex(current, current.Black)], bonus, Strong::CORR_MAX);
+            }
+        }
+        return best;
+    }
+
+    static constexpr int NO_EVAL = 1 << 20;
+    static constexpr int SeeValue[8] = { 0, 100, 320, 330, 500, 900, 0, 0 };
+    i64 rootNodes[64 * 64] = {};
+
+    //one iteration of the selective search, with a window around the last score that widens until the score is inside
+    void strongDeeper(std::function<bool()> killFn)
+    {
+        Strong& S = *strongState;
+        depth++;
+        killFunc = std::move(killFn);
+        killAborted = killFunc && killFunc();
+        killQuery = 0;
+        abortPly = killAborted ? -1 : NO_ABORT;
+        S.rootBest = Move();
+        if (depth == 1) std::fill(std::begin(rootNodes), std::end(rootNodes), 0);
+        const int last = positions[0].SideToMove * score;
+        int alpha = MIN_ALPHA, beta = MAX_BETA, delta = Tune::S_Window, s, d = depth;
+        if (depth >= 5 && !Ev::isCheckmate(last)) { alpha = std::max(MIN_ALPHA, last - delta); beta = std::min(MAX_BETA, last + delta); }
+        while (true)
+        {
+            MoveGen gen{ moves, 0 };
+            s = strong(0, std::max(1, d), alpha, beta, false, gen);
+            if (searchStopped()) break;
+            if (s <= alpha && alpha > MIN_ALPHA) { beta = (alpha + beta) / 2; alpha = std::max(MIN_ALPHA, s - delta); d = depth; S.rootBest = Move(); }
+            else if (s >= beta && beta < MAX_BETA) { beta = std::min(MAX_BETA, s + delta); if (d > depth - 3) d--; if (!S.rootBest.isNull()) pvBuffer[0] = S.rootBest; }
+            else break;
+            delta += delta / 2;
+            if (delta > 600) { alpha = MIN_ALPHA; beta = MAX_BETA; }
+        }
+        completed = !searchStopped();
+        publishedNodes.store(nodes, std::memory_order_relaxed);
+        if (!completed) return;
+        score = positions[0].SideToMove * s;
+        const Strong::Ply& p = S.ply[0];
+        if (p.pvLength > 0)
+        {
+            std::fill(pvBuffer, pvBuffer + MAX_PLY + 1, Move());
+            std::copy(p.pv, p.pv + std::min(p.pvLength, depth), pvBuffer);
+        }
+    }
+public:
+    //how much of the work went into the best move (0 .. 1): much of it means the choice is clear
+    double bestMoveShare() const { const Move& m = pvBuffer[0]; return (double)rootNodes[m.from * 64 + m.to] / (double)std::max<i64>(1, nodes); }
 };
 
 inline int Board::LeafView::netAfter(const Move& m) { self.needNet(ply); return b.netAfter(m, self.netCache); }
@@ -3046,6 +3602,23 @@ public:
         withIncrement = increment > 0;
         optUs = (i64)(1000 * target);
         hardUs.store((i64)(1000 * std::min(Tune::TimeHard / 100.0 * target, 0.8 * left)));
+    }
+
+    //the selective search: its iterations are short, so it simply stops after one when enough time is used
+    void goSelective(int timeLeft, int increment, int movesToGo, int overheadMs)
+    {
+        const double left = std::max(1, timeLeft - overheadMs), n = movesToGo > 0 ? std::min(movesToGo, Tune::S_TimeDiv) : Tune::S_TimeDiv;
+        const double target = std::min(left / n + 0.75 * std::max(0, increment), 0.7 * left);
+        optUs = (i64)(1000 * target);
+        hardUs.store((i64)(1000 * std::min(Tune::TimeHard / 100.0 * target, 0.75 * left)));
+    }
+    //'factor': how much of the target this position deserves
+    bool selectiveDeeper(int completedDepth, double factor) const
+    {
+        if (stopped.load() || completedDepth >= maxDepth) return false;
+        if (mode_ == Unlimited) return true;
+        const i64 el = elapsedUs();
+        return el < hardUs.load() && (mode_ == MoveTime || el < (i64)(optUs * factor * Tune::S_TimeSoft / 100));
     }
 
     void stop() { stopped.store(true); hardUs.store(0); }   // makes canSearchDeeper() false and checkTimeBudget() true
@@ -3126,6 +3699,7 @@ public:
     int threads = defaultThreads();
     int moveOverhead = DEFAULT_MOVE_OVERHEAD;         // UCI "Move Overhead": the time between the engine and the clock
     bool running = false;
+    bool strong = false;                              // UCI "Search": the selective search instead of the exact one
 
     int sideToMove() const { return board.SideToMove; }
 
@@ -3165,6 +3739,9 @@ public:
         board = b;
         history.clear();
         history.push_back(board);
+        std::istringstream ss(fen); std::string skip; int fifty = 0;
+        for (int i = 0; i < 4; i++) ss >> skip;
+        startHalfmoves = ss >> fifty ? std::clamp(fifty, 0, 100) : 0;
         return true;
     }
 
@@ -3196,6 +3773,7 @@ public:
     {
         stop();
         time.goClock(maxDepth, timeLeft, increment, movesToGo, moveOverhead);
+        if (strong) time.goSelective(timeLeft, increment, movesToGo, moveOverhead);
         startSearch(maxNodes);
     }
 
@@ -3246,6 +3824,19 @@ public:
 
 private:
     Board board;   // set up by init()
+    int startHalfmoves = 0;            // since the last capture or pawn move, as the FEN says
+    int rootHalfmoves() const
+    {
+        int n = 0;
+        for (size_t i = history.size(); i-- > 0; n++)
+        {
+            const Move& m = history[i].Last;
+            if (i == 0) return n + startHalfmoves;
+            if (!m.isQuiet() || (m.flags & P::TypeMask) == P::Pawn) return n;
+        }
+        return n;
+    }
+    int stableIterations = 0;             // how often in a row the same move was best
     std::vector<Board> history;
     HistorySet gameHistory;            // hashes of 'history', used by the search
     std::vector<u64> lastHistory;      // the game history of the previous search
@@ -3313,6 +3904,7 @@ private:
             seen = poolGeneration;
             lock.unlock();
             searchers[id]->reset(board, gameHistory, true);      // by the thread that uses it: in parallel, and in its caches
+            if (strong) searchers[id]->makeSelective(rootHalfmoves());
             helperSearch(*searchers[id]);
             lock.lock();
             if (--poolBusy == 0) poolIdle.notify_all();
@@ -3412,6 +4004,7 @@ private:
     {
         //the first iteration without any limit: there is always a move to play
         mainSearch->reset(board, gameHistory, threads > 1, searchNodes);
+        if (strong) mainSearch->makeSelective(rootHalfmoves());
         mainSearch->searchDeeper();
         if (mainSearch->complete()) publish(*mainSearch);
         else { std::lock_guard<std::mutex> lock(resultMutex); if (best.isNull()) best = mainSearch->bestMove(); }
@@ -3421,7 +4014,7 @@ private:
         while (mainSearch)
         {
             adopt(*mainSearch);      // first: another thread may just have completed the last iteration allowed
-            if (!time.canSearchDeeper(mainSearch->depth) || decided()) break;
+            if (!(strong ? time.selectiveDeeper(mainSearch->depth, timeFactor()) : time.canSearchDeeper(mainSearch->depth)) || decided()) break;
             mainSearch->searchDeeper(kill);
             if (mainSearch->complete()) publish(*mainSearch);
             else if (completedDepth.load() < mainSearch->depth) break;   // out of time, 'stop' or node limit
@@ -3440,6 +4033,14 @@ private:
         }
         uciWrite("bestmove " + moveName(best));
         stopAllHelpers();       // the next search uses their search states
+    }
+
+    //the selective search on a game clock: less time when the best move is clear, more when it isn't
+    double timeFactor()
+    {
+        std::lock_guard<std::mutex> lock(resultMutex);
+        static const double stable[5] = { 1.6, 1.25, 1.05, 0.95, 0.85 };
+        return stable[std::min(stableIterations, 4)] * std::clamp(1.8 - 1.1 * mainSearch->bestMoveShare(), 0.7, 1.6);
     }
 
     //with a time limit: nothing a deeper iteration finds could change the move to play
@@ -3463,6 +4064,7 @@ private:
     {
         const int d = completedDepth.load() + 1;
         if (d < 2 || d > time.depthLimit()) return;
+        if (strong) { const Move m = mainSearch->unfinishedBest(); if (mainSearch->depth == d && !m.isNull()) best = m; return; }
         int score; Move m;
         if (!TT::getLower(board.ZobristHash, d, 0, score, m) || m.isNull() || m == best) return;
         if (parseUciMove(board, moveName(m)) != m) return;   // a legal move of this position (not a hash collision)
@@ -3493,7 +4095,7 @@ private:
         time.iterationDone(s.depth);
         publishedPV = s.principalVariation();
         publishedScore = s.score;
-        if (!publishedPV.empty()) best = publishedPV[0];
+        if (!publishedPV.empty()) { stableIterations = s.depth > 1 && best == publishedPV[0] ? stableIterations + 1 : 0; best = publishedPV[0]; }
         completedDepth.store(s.depth);
         report(s.depth);
     }
@@ -3633,6 +4235,11 @@ static void uciSetOption(const std::vector<std::string>& tokens)
     else if (name == "threads") g_engine->setThreads(std::atoi(value.c_str()));
     else if (name == "move overhead") g_engine->moveOverhead = std::clamp(std::atoi(value.c_str()), 0, 5000);
     else if (name == "clear hash") g_engine->reset();
+    else if (name == "search")
+    {
+        const bool strong = value == "Strong" || value == "strong";
+        if (strong != g_engine->strong) { g_engine->reset(); g_engine->strong = strong; }     // (neither search may use the other's results)
+    }
 #ifdef CHESSICAL_TUNE
     else if (name == "t_sq1") Tune::SortQuiets1 = std::atoi(value.c_str());
     else if (name == "t_sq2") Tune::SortQuiets2 = std::atoi(value.c_str());
@@ -3654,6 +4261,9 @@ static void uciSetOption(const std::vector<std::string>& tokens)
     else if (name == "t_mtg") Tune::MovesToGo = std::max(1, std::atoi(value.c_str()));
     else if (name == "t_start") Tune::TimeStart = std::max(100, std::atoi(value.c_str()));
     else if (name == "t_hard") Tune::TimeHard = std::max(100, std::atoi(value.c_str()));
+#define X(n, v) else if (tokens[iName + 1] == "s_" #n) Tune::S_##n = std::atoi(value.c_str());
+    CHESSICAL_STRONG_TUNABLES(X)
+#undef X
 #endif
 }
 
@@ -3905,8 +4515,9 @@ static void verifyPrint(const std::string& s)
 static void verify(int depth, int minimaxDepth, bool keepHash, int first, int count)
 {
     using Clock = std::chrono::steady_clock;
-    const bool silent = g_silent;
+    const bool silent = g_silent, wasStrong = g_engine->strong;
     g_silent = true;
+    g_engine->strong = false;                      // only the exact search has exact values to check
     int positions = 0, checked = 0, failed = 0;
     i64 engineNodes = 0, refNodes = 0;
     double engineSec = 0, refSec = 0;
@@ -3953,6 +4564,7 @@ static void verify(int depth, int minimaxDepth, bool keepHash, int first, int co
     std::snprintf(tail, sizeof tail, "verify: %d positions, %d iterations checked, %d mismatches  (engine %.2f s / %lld nodes, reference %.2f s / %lld nodes, %d threads)",
                   positions, checked, failed, engineSec, (long long)engineNodes, refSec, (long long)refNodes, g_engine->threads);
     verifyPrint(tail);
+    g_engine->strong = wasStrong;
     g_engine->reset();
     g_engine->setupPosition(STARTING_POS_FEN);
 }
@@ -4042,6 +4654,7 @@ int run(const char* arch)
             uciWrite("option name Threads type spin default " + std::to_string(Engine::defaultThreads()) + " min 1 max " + std::to_string(Engine::MAX_THREADS));
             uciWrite("option name Move Overhead type spin default " + std::to_string(Engine::DEFAULT_MOVE_OVERHEAD) + " min 0 max 5000");
             uciWrite("option name Clear Hash type button");
+            uciWrite("option name Search type combo default Exact var Exact var Strong");
 #ifdef CHESSICAL_TUNE
             uciWrite("option name t_mtg type spin default " + std::to_string(Tune::MovesToGo) + " min 1 max 1000");
             uciWrite("option name t_start type spin default " + std::to_string(Tune::TimeStart) + " min 100 max 1000");
