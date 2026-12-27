@@ -339,7 +339,7 @@ namespace Tune
     X(SingularDepth, 6) X(Singular, 24) X(Double, 25) X(Triple, 90) X(Negative, 2) \
     X(Bonus, 170) X(BonusMax, 1600) X(Malus, 170) X(MalusMax, 1600) X(TTHist, 100) X(PriorBonus, 60) X(EvalHist, 6) X(PawnHist, 64) \
     X(CorrPawn, 56) X(CorrPieces, 48) X(CorrMinor, 32) X(CorrCont, 40) X(OrderCheck, 60) X(OrderThreat, 100) \
-    X(Repeat, 1) X(Hindsight, 1) X(AlphaDepth, 1) X(TTCutNode, 1) X(Delta, 30) X(QSee, 0) X(Window, 14) \
+    X(Repeat, 0) X(Threefold, 0) X(Hindsight, 1) X(AlphaDepth, 1) X(TTCutNode, 1) X(Delta, 30) X(DeltaBig, 150) X(QSee, 0) X(Window, 14) \
     X(TimeDiv, 24) X(TimeInc, 75) X(TimeSoft, 70) X(TimeMost, 300) X(TimeEarly, 100) X(TimeStable, 160) X(TimeStep, 19) X(TimeNodes, 180) X(TimeShare, 110) X(TimeFall, 0) X(TimeFallNow, 0)
 #define X(name, value) CHESSICAL_TUNABLE S_##name = value;
     CHESSICAL_STRONG_TUNABLES(X)
@@ -830,6 +830,60 @@ namespace Ev
     }
 }
 
+// ------------------------------------------------------------------------------------------------
+//  The network of strong mode. Larger than the one above and the whole evaluation by itself: no tables, no limit. (The exact
+//  search needs that limit to rule out moves at the leaves for certain; the selective search doesn't have to be certain.)
+//  A side sees the board as above, from its own end and with its king on the files a-d. It has its own rows of numbers for
+//  each area its king can stand in, and there is a set of output weights for each range of the number of pieces.
+//  Until such a network is loaded, strong mode uses the evaluation above.
+// ------------------------------------------------------------------------------------------------
+namespace Big
+{
+#ifndef CHESSICAL_BIG
+#define CHESSICAL_BIG 512
+#endif
+    constexpr int Hidden = CHESSICAL_BIG, Areas = 4, Sets = 8;
+    alignas(64) static int16_t Features[Areas][12 * 64][Hidden];     // [area of the own king][own or other side's piece, square][neuron]
+    alignas(64) static int16_t Bias[Hidden], Output[Sets][2][Hidden];  // Output: [set][side to move, other side]
+    static int OutputBias[Sets], Multiplier = 0, Shift = 0;           // centipawns = sum * Multiplier >> Shift
+    static u8 KingArea[64];                                           // by the king's square seen from its own end, on the files a-d
+    static bool ready = false;
+
+    inline int outputSet(int pieces) { return std::min((pieces - 2) * Sets / 31, Sets - 1); }
+
+    //"CBN1", neurons, areas, sets, multiplier, shift, 0, 0, the 64 areas, features, bias, output weights, output biases
+    static bool load(const char* path)
+    {
+        FILE* f = std::fopen(path, "rb");
+        if (!f) return false;
+        int head[8] = {};
+        const size_t rows = Areas * 768 * Hidden, outs = Sets * 2 * Hidden;
+        bool ok = std::fread(head, 4, 8, f) == 8 && head[0] == 0x314E4243 && head[1] == Hidden && head[2] == Areas && head[3] == Sets && std::fread(KingArea, 1, 64, f) == 64 &&
+                  std::fread(Features, 2, rows, f) == rows && std::fread(Bias, 2, Hidden, f) == Hidden && std::fread(Output, 2, outs, f) == outs && std::fread(OutputBias, 4, Sets, f) == Sets;
+        std::fclose(f);
+        for (size_t i = 0; ok && i < outs; i++) ok = std::abs((int)(&Output[0][0][0])[i]) <= Ev::MaxOutput;    // (a weight times a neuron has to fit into 16 bits)
+        Multiplier = head[4]; Shift = head[5];
+        return ready = ok;
+    }
+
+    inline int evaluate(const int16_t* us, const int16_t* them, int set)
+    {
+        Ev::Vec s = Ev::zero();
+        for (int i = 0; i < Hidden; i += Ev::Lanes)
+            s = Ev::add32(s, Ev::add32(Ev::weigh(Ev::clip(Ev::load(us + i)), Ev::load(Output[set][0] + i)), Ev::weigh(Ev::clip(Ev::load(them + i)), Ev::load(Output[set][1] + i))));
+        return (int)std::clamp<i64>((i64)(Ev::sum32(s) + OutputBias[set]) * Multiplier >> Shift, -Ev::MaxEval, Ev::MaxEval);
+    }
+    //n = from + a - b (- c)
+    inline void change(int16_t* n, const int16_t* from, const int16_t* a, const int16_t* b)
+    {
+        for (int i = 0; i < Hidden; i += Ev::Lanes) Ev::store(n + i, Ev::sub(Ev::add(Ev::load(from + i), Ev::load(a + i)), Ev::load(b + i)));
+    }
+    inline void change(int16_t* n, const int16_t* from, const int16_t* a, const int16_t* b, const int16_t* c)
+    {
+        for (int i = 0; i < Hidden; i += Ev::Lanes) Ev::store(n + i, Ev::sub(Ev::add(Ev::load(from + i), Ev::load(a + i)), Ev::add(Ev::load(b + i), Ev::load(c + i))));
+    }
+}
+
 // the tables' part of the evaluation
 struct Evaluation
 {
@@ -910,6 +964,7 @@ namespace Check
 {
     enum Kind { Evaluations, Previews, LeftOut, HashKeys, NoCheck, Legal, Evasions, Kinds };
     static void evaluation(const Board& b, int value);                             // the evaluation of a position
+    static void strongEvaluation(const Board& b, int value);                       // ... by strong mode's network
     static void preview(const Board& b, const Move& m, int network);               // the network's part after a move
     static void leftOut(const Board& b, const Move& m, int alpha);                 // a move that can't score more than alpha
     static void captures(const Board& b, const Move* kept, int count, int alpha);  // the captures of a leaf that were kept
@@ -937,6 +992,67 @@ struct Board
     u8 Area[2] = { 0, 0 };      // the area its king stands in (Ev::KingArea)
     bool NetReady = false;
     Move Last;                  // the move that led to this position
+    // the same for the network of strong mode
+    bool BigReady = false;
+    u8 BigView[2] = { 0, 56 }, BigArea[2] = { 0, 0 };
+    alignas(32) int16_t BigNet[2][Big::Hidden];
+
+    //the evaluation by strong mode's network, seen by the side to move. Needs its neurons
+    inline int bigScore() const { const int us = SideToMove == WHITE ? 0 : 1; return Big::evaluate(BigNet[us], BigNet[us ^ 1], Big::outputSet(std::popcount(White | Black))); }
+
+    struct BigCache { alignas(32) int16_t n[2][2 * Big::Areas][Big::Hidden]; u64 bb[2][2 * Big::Areas][2][6]; bool valid = false; };
+    static void clearCache(BigCache& c)
+    {
+        for (int side = 0; side < 2; side++) for (int m = 0; m < 2 * Big::Areas; m++) std::memcpy(c.n[side][m], Big::Bias, sizeof Big::Bias);
+        std::memset(c.bb, 0, sizeof c.bb);
+        c.valid = true;
+    }
+    inline void setBigView(int side) { const int king = LSB(Kings & BB[side]); BigView[side] = (u8)((side ? 56 : 0) ^ ((king & 4) ? 7 : 0)); BigArea[side] = Big::KingArea[king ^ BigView[side]]; }
+    __attribute__((noinline)) void refreshBig(int side, BigCache& cache)
+    {
+        const int x = BigView[side], m = 2 * BigArea[side] + (x & 1);
+        int16_t* const n = cache.n[side][m];
+        for (int c = 0; c < 2; c++)
+            for (int t = 0; t < 6; t++)
+            {
+                u64& old = cache.bb[side][m][c][t];
+                const u64 now = BB[c] & BB[t + 2];
+                const int16_t (*rows)[Big::Hidden] = Big::Features[BigArea[side]] + (c == side ? 0 : 384) + t * 64;
+                for (u64 bits = now & ~old; bits; bits = ClearLSB(bits)) { const int16_t* const row = rows[LSB(bits) ^ x]; for (int i = 0; i < Big::Hidden; i += Ev::Lanes) Ev::store(n + i, Ev::add(Ev::load(n + i), Ev::load(row + i))); }
+                for (u64 bits = old & ~now; bits; bits = ClearLSB(bits)) { const int16_t* const row = rows[LSB(bits) ^ x]; for (int i = 0; i < Big::Hidden; i += Ev::Lanes) Ev::store(n + i, Ev::sub(Ev::load(n + i), Ev::load(row + i))); }
+                old = now;
+            }
+        std::memcpy(BigNet[side], n, sizeof BigNet[side]);
+    }
+    void refreshBig(BigCache& cache) { for (int side = 0; side < 2; side++) { setBigView(side); refreshBig(side, cache); } BigReady = true; }
+    //from the position before, by the move that led here
+    inline void updateBig(const Board& from, BigCache& cache)
+    {
+        const Move m = Last;
+        const int mover = (m.flags & P::ColorMask) == P::White ? 0 : 1, type = (m.flags & P::TypeMask) >> 2, special = m.flags >> 5;
+        const int arrives = special >= 2 && special <= 5 ? special : type;           // (special 2 .. 5: promotions, knight .. queen)
+        const int taken = special == 1 ? P::Pawn >> 2 : m.target >> 2, takenAt = special == 1 ? m.to ^ 8 : m.to;
+        BigReady = true;
+        for (int side = 0; side < 2; side++)
+        {
+            BigView[side] = from.BigView[side]; BigArea[side] = from.BigArea[side];
+            if (type == P::King >> 2 && side == mover)
+            {
+                setBigView(side);
+                if (BigView[side] != from.BigView[side] || BigArea[side] != from.BigArea[side]) { refreshBig(side, cache); continue; }
+            }
+            const int x = BigView[side], own = side == mover ? 0 : 384;
+            const int16_t (*rows)[Big::Hidden] = Big::Features[BigArea[side]];
+            const int16_t* const a = rows[own + ((arrives - 1) << 6) + (m.to ^ x)], * const b = rows[own + ((type - 1) << 6) + (m.from ^ x)];
+            if (taken) Big::change(BigNet[side], from.BigNet[side], a, b, rows[(own ^ 384) + ((taken - 1) << 6) + (takenAt ^ x)]);
+            else Big::change(BigNet[side], from.BigNet[side], a, b);
+            if (special >= 6)                                                         // castling: the rook, too
+            {
+                const int row = m.to & 56, rook = own + (((P::Rook >> 2) - 1) << 6);
+                Big::change(BigNet[side], BigNet[side], rows[rook + ((row + (special == 6 ? 5 : 3)) ^ x)], rows[rook + ((row + (special == 6 ? 7 : 0)) ^ x)]);
+            }
+        }
+    }
 
     inline int pieceSet() const { return Ev::OutputSets == 1 ? 0 : Ev::outputSet(std::popcount(White | Black)); }
     inline int pieceSetAfter(const Move& m) const { return Ev::OutputSets == 1 ? 0 : Ev::outputSet(std::popcount(White | Black) - (m.target != P::None)); }
@@ -1353,7 +1469,7 @@ struct Board
         EnPassant = type == P::Pawn ? (white ? (bbTo >> 8) & (bbFrom << 8) : (bbTo << 8) & (bbFrom >> 8)) : 0;   // a double push
         SideToMove = -from.SideToMove;
         Safe = false;
-        NetReady = false;
+        NetReady = BigReady = false;
         Last = move;
         if (move.flags >= 32) playSpecial(move, white, bbTo);
     }
@@ -3221,13 +3337,36 @@ public:
         S.rootBest = Move();
         selective = true;
         parallel = false;       // (the threads only share the hash table)
+        if (Big::ready)
+        {
+            if (!bigCache) { bigCache = std::make_unique<Board::BigCache>(); }
+            if (!bigCache->valid) Board::clearCache(*bigCache);
+            positions[0].refreshBig(*bigCache);
+        }
     }
     //the search was stopped in the middle of an iteration: a move that had already proven better, or none
     Move unfinishedBest() const { return selective ? strongState->rootBest : Move(); }
 
 private:
     std::unique_ptr<Strong> strongState;
+    std::unique_ptr<Board::BigCache> bigCache;
     bool selective = false;
+
+    //the evaluation of strong mode, before anything learned is added: by its own network if there is one
+    __attribute__((noinline)) void computeBig(int ply)
+    {
+        int p = ply;
+        while (!positions[p - 1].BigReady) p--;
+        for (; p <= ply; p++) positions[p].updateBig(positions[p - 1], *bigCache);
+    }
+    inline int strongRaw(int ply)
+    {
+        if (!Big::ready) return evaluationAt(ply);
+        if (!positions[ply].BigReady) computeBig(ply);
+        const int value = positions[ply].bigScore();
+        CHESSICAL_SELFCHECK(Check::strongEvaluation(positions[ply], value);)
+        return value;
+    }
 
     static int reduction(int d, int n)
     {
@@ -3342,7 +3481,7 @@ private:
         const Board& b = positions[ply];
         const int reach = std::min(strongState->ply[ply].halfmoves, ply);
         for (int i = 4; i <= reach; i += 2) if (positions[ply - i].ZobristHash == b.ZobristHash) return true;
-        if (gameHistory->contains(b.ZobristHash)) return true;
+        if (gameHistory->contains(b.ZobristHash) && (!Tune::S_Threefold || std::count(gameHistory->keys.begin(), gameHistory->keys.end(), b.ZobristHash) >= 2)) return true;
         if (!(b.Pawns | b.Rooks | b.Queens) && std::popcount(b.Knights | b.Bishops) <= 1) return true;
         return false;
     }
@@ -3435,7 +3574,7 @@ private:
         const bool pv = beta - alpha > 1;
         if (pv) strongState->ply[ply].pvLength = 0;
         nodes++;
-        if (forcedCut(ply)) return evaluationAt(ply);
+        if (forcedCut(ply)) return strongRaw(ply);
         if (strongDraw(ply)) return drawScore();
         if (Tune::S_Repeat && alpha < 0 && canRepeat(ply)) { alpha = drawScore(); if (alpha >= beta) return alpha; }
 
@@ -3481,9 +3620,10 @@ private:
         }
         else
         {
-            raw = hit && tt.eval != TT::NO_EVAL ? tt.eval : evaluationAt(ply);
+            raw = hit && tt.eval != TT::NO_EVAL ? tt.eval : strongRaw(ply);
             const int correction = strongCorrection(ply);
             best = corrected(ply, raw, correction);
+            const int stand = best;
             if (hit && TT::cuts(tt.type, tt.score, best, best + 1) && !Ev::isCheckmate(tt.score)) best = tt.score;
             if (best >= beta)
             {
@@ -3494,7 +3634,11 @@ private:
 
             Board::CheckInfo ci;
             current.checkInfo(ci);
-            Board::LeafView view(*this, current, ply, std::max(-Ev::MaxEval, alpha - correction - Tune::S_Delta));     // (a margin: that evaluation isn't corrected)
+            //captures that can't lift the evaluation to alpha are left out. The gain is judged by the tables of the exact
+            //evaluation, so this bound is certain only for that evaluation itself, not for strong mode's network
+            const int bound = Big::ready ? alpha - stand + ((current.SideToMove * current.Eval.scaled()) >> Ev::PhaseShift) + Ev::NetLimit - Tune::S_DeltaBig
+                                         : alpha - correction - Tune::S_Delta;     // (a margin: that evaluation isn't corrected)
+            Board::LeafView view(*this, current, ply, std::clamp(bound, -Ev::MaxEval, Ev::MaxEval));
             const int first = leafCaptures(current, gen, view, ci), end = gen.next;
             const u64 testMask = current.legalityTestMask();
             for (int i = first; i < end; i++)
@@ -3502,7 +3646,7 @@ private:
                 pickBest(i, end);
                 const Move m = moves[i];
                 const bool noCheck = Board::givesNoCheck(m, ci);
-                if (noCheck && view.atMostAlpha(tablesAfter(scores[i]), m)) continue;
+                if (!Big::ready && noCheck && view.atMostAlpha(tablesAfter(scores[i]), m)) continue;
                 if (!seeAtLeast(current, m, Tune::S_QSee)) continue;
                 if (!nxt.playSearch(current, m, Board::needsTest(m, testMask), true)) continue;
                 nxt.Safe = noCheck;
@@ -3538,7 +3682,7 @@ private:
         if (ply > 0) S.ply[ply - 1].reduced = 0;
         if (pv) here.pvLength = 0;
         nodes++;
-        if (forcedCut(ply)) return evaluationAt(ply);
+        if (forcedCut(ply)) return strongRaw(ply);
         if (!root)
         {
             if (strongDraw(ply)) return drawScore();
@@ -3576,7 +3720,7 @@ private:
         {
             if (!singular)
             {
-                raw = hit && tt.eval != TT::NO_EVAL ? tt.eval : evaluationAt(ply);
+                raw = hit && tt.eval != TT::NO_EVAL ? tt.eval : strongRaw(ply);
                 correction = strongCorrection(ply);
                 here.eval = corrected(ply, raw, correction);
                 if (!hit) TT::strongStore(current.ZobristHash, 0, ply, TT::None, 0, raw, here.ttPv, Move());
@@ -3622,7 +3766,7 @@ private:
             {
                 const int r = Tune::S_NullBase + d / 3 + std::min((eval - beta) / Tune::S_NullDiv, 3);
                 Board& nxt = positions[ply + 1];
-                needNet(ply);
+                if (!Big::ready) needNet(ply); else if (!current.BigReady) computeBig(ply);
                 nxt = current;
                 nxt.SideToMove = -current.SideToMove;
                 nxt.ZobristHash ^= ZobristSide;
@@ -4899,6 +5043,24 @@ namespace Check
     }
     static bool played(const Board& b, const Move& m, Board& after) { after.playMove(b, m); return !after.isChecked(b.SideToMove); }   // (from the rules alone: no test is skipped)
     static void evaluation(const Board& b, int value) { check(Evaluations, value == Ref::evaluation(b), "evaluation", b); }
+    static void strongEvaluation(const Board& b, int value)       // (the long way: every piece, every neuron, in 64 bits)
+    {
+        const int us = b.SideToMove == WHITE ? 0 : 1, set = std::min((std::popcount(b.White | b.Black) - 2) * Big::Sets / 31, Big::Sets - 1);
+        i64 out = Big::OutputBias[set];
+        for (int side = 0; side < 2; side++)
+        {
+            const int king = LSB(b.Kings & b.BB[side]), turn = (side ? 56 : 0) + ((king & 7) >= 4 ? 7 : 0), area = Big::KingArea[king ^ turn];
+            for (int i = 0; i < Big::Hidden; i++)
+            {
+                int n = Big::Bias[i];
+                for (int sq = 0; sq < 64; sq++)
+                    if (const int piece = b.getPiece(sq)) n += Big::Features[area][((piece & P::ColorMask) == P::White) == (side == 0) ? ((piece >> 2) - 1) * 64 + (sq ^ turn) : 384 + ((piece >> 2) - 1) * 64 + (sq ^ turn)][i];
+                n = std::clamp(n, 0, 255);
+                out += (i64)n * n * Big::Output[set][side == us ? 0 : 1][i];
+            }
+        }
+        check(Evaluations, value == (int)std::clamp<i64>(out * Big::Multiplier >> Big::Shift, -Ev::MaxEval, Ev::MaxEval), "strong mode's evaluation", b);
+    }
     static void preview(const Board& b, const Move& m, int network) { Board after; played(b, m, after); int net; Ref::evaluation(after, &net); check(Previews, network == net, "network after a move", b, m); }
     //(an illegal move changes nothing: it may be left out in any case)
     static void leftOut(const Board& b, const Move& m, int alpha)
@@ -5098,6 +5260,9 @@ int run(const char* arch)
     }
 #endif
     if (!network) { std::printf("info string the network doesn't have %d neurons\n", Ev::Hidden); return 1; }
+#ifdef CHESSICAL_NETFILE   // builds for experiments: strong mode's network from a file
+    if (const char* file = std::getenv("CHESSICAL_STRONG_NET")) if (!Big::load(file)) { std::printf("info string %s doesn't fit\n", file); return 1; }
+#endif
     Ev::init();
 
 #ifdef _WIN32
