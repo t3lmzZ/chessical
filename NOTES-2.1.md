@@ -4,8 +4,10 @@ State of the branch, results so far and the next step. Everything here was measu
 
 ## State
 
-- **Work in progress.** At equal depth 5 the network in `chessical.cpp` is about **+90 Elo** against that of 2.0, added up from three matches of 1000 games each (+31, +23, +36, each about 19 either way). Not yet measured directly, nor with clocks.
-- The search is unchanged and exact: `verify 5 3 0` has 0 mismatches, and all four CPU levels search the same nodes (1 thread, 64 MB hash: `bench 7 all` = 29,464,626, `bench 8` = 23,981,577).
+- **+118 Elo (+94 to +144) against 2.0 with clocks**: 600 games at 3 s + 30 ms, balanced random openings with both colors, 1 thread, both engines built with profile-guided optimization, nothing else running. No game was lost on time. (27 December, network from 84 million positions. The 2.0 it played against has the AVX2 switch below, otherwise it would have been 11% slower with this compiler.)
+- Games between two versions of the same engine usually show more than games against other engines. The rating against others is for the user's PC.
+- The search is unchanged and exact: `verify 5 3 0` has 0 mismatches, the self-checking build finds no difference in 3.4 million comparisons, and all four CPU levels search the same nodes (1 thread, 64 MB hash: `bench 7 all` = 30,498,203, `bench 8` = 25,212,265).
+- The training goes on until about 1 January.
 
 ## Changes in the engine
 
@@ -32,6 +34,14 @@ What each part is worth, at equal depth 5 with 17 million positions (800 to 1000
 | Result weight 0.95 | -27 (-49 to -5) |
 | Refuted root moves as extra bounds | -23 (-42 to -3) |
 
+Later findings:
+
+- **Thinking time per move of the training games**, for the same machine time: 1800 and 3600 nodes are best and equal, 900 and 7200 are each about 22 Elo worse. For the same number of positions 3600 nodes are clearly better than 1800, so the long run uses 3600.
+- The search of the generator was tuned with 90,000 pairs of games (simultaneous perturbation): +88 Elo at equal nodes.
+- **Size**: with 45 million positions, networks of 192 to 512 neurons come out about equal with clocks. 512 is about 16 Elo better at equal depth and costs about 12% more time. To be repeated with more data.
+- **King areas** (4) need a lower learning rate for their own part, otherwise they get worse. They cost 2.4% speed, eight sets of output weights 0.9%.
+- Imitating 2.0 only helps as a first step. Mixing its evaluations into the later training makes the network worse.
+
 How networks are compared without games: the errors on 160,000 positions searched with 50,000 nodes each. A change of 0.001 on game positions is worth about 50 Elo, and 0.001 on positions taken from the tree of the exact search about 32 Elo. This reproduces all matches so far.
 
 ## Tried and not used
@@ -44,4 +54,4 @@ How networks are compared without games: the errors on 160,000 positions searche
 
 ## Next step
 
-More games: the generator runs until about 1 January. At the moment it takes turns with 900, 1800, 3600 and 7200 nodes per move to find out what gives the best network for the same machine time. Then 384 or 512 neurons, king areas and eight sets of output weights with much more data.
+More games with the tuned generator, a new network for it about twice a day, and then 384 or 512 neurons, king areas and eight sets of output weights with much more data.
