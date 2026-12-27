@@ -7,7 +7,7 @@
 //               [-n pairs] [-c games at once] [-seed n] [-sec limit]
 //       every opening (8 or 9 random moves, about equal) is played twice with colors reversed; the error margin comes from
 //       the pairs
-//   arena spsa <engine> <file> <iterations> <seconds> <seed> <tc ms> <inc ms> <games at once>
+//   arena spsa <engine> <file> <iterations> <seconds> <seed> <tc ms> <inc ms> <games at once> [rate, normally 0.002]
 //       the file holds "iter <n>" and lines "<option> <value> <min> <max> <step>"; it is updated as the tuning goes on, so a run
 //       can be stopped and continued. The engine has to be built with -DCHESSICAL_TUNE
 #define main chessical_main
@@ -242,7 +242,7 @@ static int spsa(const std::vector<std::string>& a)
     if (a.size() < 8) return 1;
     const std::string cmd = a[0], file = a[1];
     const int iterations = std::stoi(a[2]), atOnce = std::stoi(a[7]); const double limit = std::stod(a[3]);
-    tcMs = std::stoi(a[5]); incMs = std::stoi(a[6]);
+    tcMs = std::stoi(a[5]); incMs = std::stoi(a[6]); const double speed = a.size() > 8 ? std::stod(a[8]) : 0.002;
     std::vector<Number> numbers; int k = 0;
     { FILE* f = std::fopen(file.c_str(), "r"); if (!f) return 1; char n[64]; double v, l, h, c; if (std::fscanf(f, "iter %d\n", &k) != 1) k = 0;
       while (std::fscanf(f, "%63s %lf %lf %lf %lf", n, &v, &l, &h, &c) == 5) numbers.push_back({ n, v, l, h, c }); std::fclose(f); }
@@ -261,7 +261,7 @@ static int spsa(const std::vector<std::string>& a)
                 std::lock_guard<std::mutex> lock(mu);
                 if (k >= iterations || secondsSince(t0) > limit) break;
                 const double my = ++k;
-                c = std::pow(iterations / my, 0.101); rate = 0.002 * std::pow(iterations * 1.1 / (iterations * 0.1 + my), 0.602) / std::pow(iterations / my, 0.202);
+                c = std::pow(iterations / my, 0.101); rate = speed * std::pow(iterations * 1.1 / (iterations * 0.1 + my), 0.602) / std::pow(iterations / my, 0.202);
                 for (auto& w : way) w = rng() & 1 ? 1 : -1;
                 for (int e = 0; e < 2; e++)
                     for (size_t i = 0; i < numbers.size(); i++)

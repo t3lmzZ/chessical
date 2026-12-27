@@ -340,6 +340,7 @@ namespace Tune
     X(SingularDepth, 6) X(Singular, 24) X(Double, 25) X(Triple, 90) X(Negative, 2) \
     X(Bonus, 170) X(BonusMax, 1600) X(Malus, 170) X(MalusMax, 1600) X(TTHist, 100) X(PriorBonus, 60) X(EvalHist, 6) X(PawnHist, 64) \
     X(CorrPawn, 56) X(CorrPieces, 48) X(CorrMinor, 32) X(CorrCont, 40) X(OrderCheck, 60) X(OrderThreat, 100) \
+    X(OrderKiller, 600) X(OrderKiller2, 500) X(OrderCounter, 400) X(OrderVictim, 64) X(HistMain, 64) X(HistCont1, 64) X(HistCont2, 64) X(HistCont4, 32) \
     X(Repeat, 0) X(Threefold, 0) X(BlendMain, 0) X(BlendQuiet, 0) X(BlendRfp, 33) X(SeeHist, 0) X(FutHist, 0) X(SmallProb, 1000) \
     X(Smp, 0) X(Hindsight, 1) X(AlphaDepth, 1) X(TTCutNode, 1) X(Delta, 30) X(DeltaBig, 150) X(QSee, 0) X(Window, 14) \
     X(TimeDiv, 24) X(TimeInc, 75) X(TimeSoft, 70) X(TimeMost, 300) X(TimeEarly, 100) X(TimeStable, 160) X(TimeStep, 19) X(TimeNodes, 180) X(TimeShare, 110) X(TimeFall, 0) X(TimeFallNow, 0)
@@ -3597,11 +3598,11 @@ private:
     {
         const Strong& S = *strongState;
         const int pt = pieceTo(m);
-        int s = S.quiet[positions[ply].SideToMove == WHITE ? 0 : 1][threatIndex(ply, m)][m.from * 64 + m.to] + S.pawns[pawnKey % Strong::PAWN_SIZE][pt] * Tune::S_PawnHist / 64;
-        if (ply > 0) s += S.cont[S.ply[ply - 1].cont][pt];
-        if (ply > 1) s += S.cont[S.ply[ply - 2].cont][pt];
-        if (ply > 3) s += S.cont[S.ply[ply - 4].cont][pt] / 2;
-        return s;
+        int s = S.quiet[positions[ply].SideToMove == WHITE ? 0 : 1][threatIndex(ply, m)][m.from * 64 + m.to] * Tune::S_HistMain + S.pawns[pawnKey % Strong::PAWN_SIZE][pt] * Tune::S_PawnHist;
+        if (ply > 0) s += S.cont[S.ply[ply - 1].cont][pt] * Tune::S_HistCont1;
+        if (ply > 1) s += S.cont[S.ply[ply - 2].cont][pt] * Tune::S_HistCont2;
+        if (ply > 3) s += S.cont[S.ply[ply - 4].cont][pt] * Tune::S_HistCont4;
+        return s / 64;
     }
     void learnQuiet(int ply, const Move& m, int bonus)
     {
@@ -3888,7 +3889,7 @@ private:
             else if (stage == GenCaptures)
             {
                 next = badFirst = gen.collectCaptures(current, evade); end = gen.next;
-                for (int i = next; i < end; i++) scores[i] = SeeValue[moves[i].target >> 2] * 16 + captureHistory(moves[i]) + (moves[i].flags >= P::KnightPromotion ? ((moves[i].flags & 0xE0) == 160 ? 20000 : -30000) : 0);
+                for (int i = next; i < end; i++) scores[i] = SeeValue[moves[i].target >> 2] * Tune::S_OrderVictim / 4 + captureHistory(moves[i]) + (moves[i].flags >= P::KnightPromotion ? ((moves[i].flags & 0xE0) == 160 ? 20000 : -30000) : 0);
                 stage = GoodCaptures; continue;
             }
             else if (stage == GoodCaptures)
@@ -3977,7 +3978,7 @@ private:
                 if (ttCapture) r += Tune::S_LmrTTCap;
                 if (!noCheck) r -= Tune::S_LmrCheck;
                 if (S.ply[ply + 1].cutoffs > 2) r += Tune::S_LmrCutoffs;
-                if (quiet && order >= 30000) r -= Tune::S_LmrKiller;
+                if (m == here.killers[0] || m == here.killers[1] || m == counterMove) r -= Tune::S_LmrKiller;
                 r -= std::abs(correction) * Tune::S_LmrCorr / 16;
                 r -= quiet ? history * 16 / Tune::S_HistDiv : history * 16 / (Tune::S_HistDiv / 2);
                 const int reduced = std::clamp(newDepth - r / 16, 1, std::max(1, newDepth + (pv ? 1 : 0)));
@@ -4061,7 +4062,7 @@ private:
             const Move& q = moves[i];
             const int type = (q.flags & P::TypeMask) >> 2;
             int s = quietScore(ply, q, pawnKey);
-            if (q == here.killers[0]) s += 60000; else if (q == here.killers[1]) s += 50000; else if (q == counterMove) s += 40000;
+            if (q == here.killers[0]) s += Tune::S_OrderKiller * 100; else if (q == here.killers[1]) s += Tune::S_OrderKiller2 * 100; else if (q == counterMove) s += Tune::S_OrderCounter * 100;
             if (q.flags >= P::KnightPromotion && q.flags < P::CastleShort) s += (q.flags & 0xE0) == 160 ? 200000 : -200000;
             if ((ci.checkSquares[type] >> q.to) & 1) s += Tune::S_OrderCheck * 100;
             if (type >= 2 && type <= 5)
