@@ -75,7 +75,7 @@ static void work(FILE* file, std::mutex& mu, int id, i64 nodes, double seconds, 
                 Move answer[256]; MoveGen g{ answer, 0 }; g.collectAll(x);
                 bool any = false; Board y;
                 for (int i = 0; i < g.next && !any; i++) any = y.play(x, answer[i]);
-                if (any && other != m)
+                if (any && other != m && !x.isChecked(x.SideToMove))        // (the network never judges a position in check)
                 {
                     none.clear(); none.add(x.ZobristHash);
                     Move best; const int v = search(x, none, 0, best);
