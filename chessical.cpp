@@ -340,7 +340,8 @@ namespace Tune
     X(SingularDepth, 6) X(Singular, 24) X(Double, 25) X(Triple, 90) X(Negative, 2) \
     X(Bonus, 170) X(BonusMax, 1600) X(Malus, 170) X(MalusMax, 1600) X(TTHist, 100) X(PriorBonus, 60) X(EvalHist, 6) X(PawnHist, 64) \
     X(CorrPawn, 56) X(CorrPieces, 48) X(CorrMinor, 32) X(CorrCont, 40) X(OrderCheck, 60) X(OrderThreat, 100) \
-    X(Repeat, 0) X(Threefold, 0) X(Hindsight, 1) X(AlphaDepth, 1) X(TTCutNode, 1) X(Delta, 30) X(DeltaBig, 150) X(QSee, 0) X(Window, 14) \
+    X(Repeat, 0) X(Threefold, 0) X(BlendMain, 0) X(BlendQuiet, 0) X(BlendRfp, 33) X(SeeHist, 0) X(FutHist, 0) X(SmallProb, 1000) \
+    X(Smp, 0) X(Hindsight, 1) X(AlphaDepth, 1) X(TTCutNode, 1) X(Delta, 30) X(DeltaBig, 150) X(QSee, 0) X(Window, 14) \
     X(TimeDiv, 24) X(TimeInc, 75) X(TimeSoft, 70) X(TimeMost, 300) X(TimeEarly, 100) X(TimeStable, 160) X(TimeStep, 19) X(TimeNodes, 180) X(TimeShare, 110) X(TimeFall, 0) X(TimeFallNow, 0)
 #define X(name, value) CHESSICAL_TUNABLE S_##name = value;
     CHESSICAL_STRONG_TUNABLES(X)
@@ -3675,6 +3676,7 @@ private:
             if (hit && TT::cuts(tt.type, tt.score, best, best + 1) && !Ev::isCheckmate(tt.score)) best = tt.score;
             if (best >= beta)
             {
+                if (!Ev::isCheckmate(best)) best -= (best - beta) * Tune::S_BlendQuiet / 100;
                 if (!hit) TT::strongStore(current.ZobristHash, 0, ply, TT::GreaterOrEqual, best, raw, false, Move());
                 return best;
             }
@@ -3801,7 +3803,7 @@ private:
         {
             //far above beta already: it will hold
             if (d <= Tune::S_RfpDepth && !(Tune::S_RfpPv && here.ttPv) && !Ev::isCheckmate(beta) && eval < Ev::MaxEval &&
-                eval - Tune::S_Rfp * (d - improving) + (worsening ? Tune::S_RfpWorse : 0) >= beta && eval >= beta && (bm.isNull() || ttCapture || !Tune::S_RfpMove)) return (2 * beta + eval) / 3;
+                eval - Tune::S_Rfp * (d - improving) + (worsening ? Tune::S_RfpWorse : 0) >= beta && eval >= beta && (bm.isNull() || ttCapture || !Tune::S_RfpMove)) return beta + (eval - beta) * Tune::S_BlendRfp / 100;
             //far below alpha: only captures could help
             if (d <= 4 && !Ev::isCheckmate(alpha) && eval + Tune::S_Razor * d * d + Tune::S_RazorBase < alpha)
             {
@@ -3865,6 +3867,8 @@ private:
             }
         }
 
+        if (!pv && !singular && hit && tt.depth >= d - 4 && tt.type != TT::LessOrEqual && tt.type != TT::None && tt.score >= beta + Tune::S_SmallProb && !Ev::isCheckmate(tt.score) && !Ev::isCheckmate(beta)) return beta + Tune::S_SmallProb;
+
         const int alpha0 = alpha;
         const Move counterMove = ply > 0 ? S.counter[S.ply[ply - 1].cont] : Move();
         Board& nxt = positions[ply + 1];
@@ -3927,14 +3931,14 @@ private:
                 if (quiet)
                 {
                     if (count >= (Tune::S_LmpBase + d * d) / (improving ? 1 : 2)) skipQuiets = true;
-                    if (!inCheck && noCheck && lmrDepth <= 9 && here.eval + Tune::S_FutBase + Tune::S_Fut * lmrDepth <= alpha) { skipQuiets = true; continue; }
+                    if (!inCheck && noCheck && lmrDepth <= 9 && here.eval + Tune::S_FutBase + Tune::S_Fut * lmrDepth + history * Tune::S_FutHist / 4096 <= alpha) { skipQuiets = true; continue; }
                     if (lmrDepth <= 5 && history < -Tune::S_HistPrune * d) continue;
                     if (m.flags < 32 && lmrDepth <= 9 && !seeAtLeast(current, m, -Tune::S_SeeQuiet * lmrDepth * lmrDepth)) continue;
                 }
                 else
                 {
                     if (!inCheck && noCheck && lmrDepth <= 6 && stage == Bad && here.eval + Tune::S_FutCapture + Tune::S_FutCapture * lmrDepth + SeeValue[m.target >> 2] <= alpha) continue;
-                    if (stage == Bad && d <= 9 && !seeAtLeast(current, m, -Tune::S_SeeCapture * d)) continue;
+                    if (stage == Bad && d <= 9 && !seeAtLeast(current, m, -Tune::S_SeeCapture * d - history * Tune::S_SeeHist / 4096)) continue;
                 }
             }
 
@@ -4025,6 +4029,7 @@ private:
         }
         if (count == 0) return singular ? alpha : inCheck ? Ev::checkmate(ply) : 0;
 
+        if (best > beta && !Ev::isCheckmate(best) && !Ev::isCheckmate(beta)) best -= (best - beta) * Tune::S_BlendMain / (100 * (d + 1));
         const int type = best >= beta ? TT::GreaterOrEqual : best > alpha0 ? TT::Exact : TT::LessOrEqual;
         if (!singular)
         {
@@ -4494,7 +4499,7 @@ private:
             lock.unlock();
             searchers[id]->reset(board, gameHistory, true);      // by the thread that uses it: in parallel, and in its caches
             if (strong) searchers[id]->makeSelective(rootHalfmoves());
-            helperSearch(*searchers[id]);
+            helperSearch(*searchers[id], id);
             lock.lock();
             if (--poolBusy == 0) poolIdle.notify_all();
         }
@@ -4570,13 +4575,15 @@ private:
     //the threads spread over the tree and pick up each other's results from the hash table. Whichever thread
     //completes an iteration first publishes it - every completed iteration is exact, so it does not matter which -
     //and all other threads abandon that iteration and continue with the next one.
-    void helperSearch(Searcher& s)
+    //(strong mode: half of the helpers search one iteration ahead, so that not everybody does the same)
+    void helperSearch(Searcher& s, int id)
     {
         auto kill = [this, &s] { return stopHelpers.load(std::memory_order_relaxed) || completedDepth.load(std::memory_order_relaxed) >= s.depth; };
         while (!stopHelpers.load(std::memory_order_relaxed))
         {
             adopt(s);
             if (s.depth >= Searcher::MAX_PLY - 1 || s.depth >= time.depthLimit()) break;
+            if (strong && Tune::S_Smp && s.depth >= 4 && ((s.depth + id) & 1) && s.depth + 1 < std::min(Searcher::MAX_PLY - 1, time.depthLimit())) s.depth++;
             s.searchDeeper(kill);
             if (s.complete()) publish(s);
         }
