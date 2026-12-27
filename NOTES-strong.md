@@ -39,6 +39,7 @@ Later tests of version 2, 0.6 s + 6 ms unless it says otherwise:
 |---|---|---|
 | Repetition one move ahead switched off | 1000 | +7 (-7 to +20), so it stays off |
 | More time when the score falls, 1.2 s + 10 ms | 800 | +7 (-8 to +21) |
+| The small network of 27 December (f11863c) against the one before | 378 | +59 (+37 to +82) |
 
 ## Strong mode's own network
 
@@ -47,11 +48,31 @@ The exact search needs a small network with a limit, strong mode doesn't. So the
 - `tools/selfplay.cpp` plays the training games with strong mode, `tools/train.cpp` trains (0.7 million positions per second on 4 cores), `tools/arena.cpp` compares.
 - For experiments: build with `-DCHESSICAL_NETFILE` and name the network in the environment variable `CHESSICAL_STRONG_NET`.
 - First step: imitate the present evaluation on cheap positions, then learn from the games.
+- `tools/embed.py` writes a trained network (.cbn) into `chessical.cpp` as text, 1.6 million characters. It plays the same nodes and scores as from the file. None is embedded yet.
+- The self-checking build with `-DCHESSICAL_NETFILE` compares this network, too, with an independent calculation. Run it once for every new network: a sum that leaves 32 bits would show there.
+
+First trials, 0.6 s + 6 ms, against the small network before f11863c:
+
+| Training | Games | Elo |
+|---|---|---|
+| Imitation only: 20 million positions, 6 epochs, check loss 0.00124 | 258 | -51 (-80 to -24) |
+| ... then 12 epochs on 3.8 million positions of games | 256 | -132 (-170 to -98) |
+
+The second one is plain overfitting: the check loss rose from the first epoch on. It takes many more positions, or few epochs at a low rate. The network session imitated 98 million positions (every position after one legal move from a game) and got to a check loss of 0.00035.
+
+What train.cpp leaves out: positions in check, positions whose move is a capture or promotion, and branches whose best answer is one (bit 15 of the move in the file).
+
+With g++ 13 a profile-guided build makes strong mode about 4% slower, not faster. To be compared again with the compiler of the release.
+
+## Who does what
+
+- The user's PC (RTX 3050) trains the large network until about 13:50 UTC on 27 December and pushes the branch `pc-results`.
+- This cloud session does the search: experiments with single techniques, then tuning.
 
 ## Running
 
-- Self-play games, 1000 nodes per move, 35% extra positions after a random move.
-- Tuning of 54 numbers (SPSA) stopped after 1,200 of 20,000 pairs of games. It goes on when the new network is in.
+- Null move only in cut nodes, hindsight reductions, less depth after alpha was raised, table cuts, reverse futility in PV lines, draw only at the third repetition: each switched off or on, 1000 games.
+- Then the tuning of 54 numbers (SPSA) goes on, 1,200 of 20,000 pairs of games done.
 
 ## Ideas, in the order they will be tried
 
