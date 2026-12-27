@@ -1941,17 +1941,25 @@ static bool boardFromFen(const std::string& fen, Board& out)
         }
     }
     if (std::popcount(b.Kings & b.White) != 1 || std::popcount(b.Kings & b.Black) != 1) return false;
+    if (b.Pawns & 0xFF000000000000FFULL) return false;
     b.SideToMove = (side == "w" || side == "W") ? WHITE : BLACK;
+    if (b.isChecked(-b.SideToMove)) return false;                // the king could be captured: no such position can come up
+    //castling rights and an en passant square only count with the pieces that belong to them
+    const u64 whiteRooks = b.getPiece(4) == P::WhiteKing ? b.Rooks & b.White : 0, blackRooks = b.getPiece(60) == P::BlackKing ? b.Rooks & b.Black : 0;
     for (char c : castling)
     {
-        if (c == 'K') b.CastleFlags |= WhiteKingsideRookBit;
-        if (c == 'Q') b.CastleFlags |= WhiteQueensideRookBit;
-        if (c == 'k') b.CastleFlags |= BlackKingsideRookBit;
-        if (c == 'q') b.CastleFlags |= BlackQueensideRookBit;
+        if (c == 'K') b.CastleFlags |= WhiteKingsideRookBit & whiteRooks;
+        if (c == 'Q') b.CastleFlags |= WhiteQueensideRookBit & whiteRooks;
+        if (c == 'k') b.CastleFlags |= BlackKingsideRookBit & blackRooks;
+        if (c == 'q') b.CastleFlags |= BlackQueensideRookBit & blackRooks;
     }
     b.EnPassant = 0;
-    if (ep.size() >= 2 && ep[0] >= 'a' && ep[0] <= 'h' && ep[1] >= '1' && ep[1] <= '8')
-        b.EnPassant = 1ULL << ((ep[1] - '1') * 8 + (ep[0] - 'a'));
+    if (ep.size() >= 2 && ep[0] >= 'a' && ep[0] <= 'h' && ep[1] == (b.SideToMove == WHITE ? '6' : '3'))
+    {
+        const int sq = (ep[1] - '1') * 8 + (ep[0] - 'a'), forward = b.SideToMove == WHITE ? 8 : -8;      // the pawn came from sq + forward and stands on sq - forward
+        const u64 free = 1ULL << sq | 1ULL << (sq + forward), theirs = b.Pawns & (b.SideToMove == WHITE ? b.Black : b.White);
+        if (!(free & (b.White | b.Black)) && (theirs >> (sq - forward) & 1)) b.EnPassant = 1ULL << sq;
+    }
     b.updateEval();
     b.updateHash();
     out = b;
@@ -4931,7 +4939,7 @@ static void uciPosition(const std::vector<std::string>& tokens)
     {
         std::string fen;
         for (i = 2; i < tokens.size() && tokens[i] != "moves"; i++) fen += tokens[i] + " ";
-        if (!g_engine->setupPosition(fen)) { uciWrite("info string could not parse FEN"); return; }
+        if (!g_engine->setupPosition(fen)) { uciWrite("info string not a legal position: " + fen); return; }
     }
     else { uciWrite("info string 'position' parameters missing or not understood. Assuming 'startpos'."); g_engine->setupPosition(STARTING_POS_FEN); i = 1; }
 
