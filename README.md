@@ -99,7 +99,7 @@ Then, in PowerShell in the folder with `chessical.cpp`:
 .\build.ps1
 ```
 
-This is a profile-guided build. It takes about a minute and gives a 5–10% faster engine. `-Verify` also runs `verify 7 3 0` afterwards, `-NoPgo` does a single quick compile, and `-CompilerBin <folder>` points to a g++ outside `C:\msys64`. A plain build without the script:
+This is a profile-guided build. It takes one to two minutes and gives a 5–10% faster engine. `-Verify` also runs `verify 7 3 0` afterwards, `-NoPgo` does a single quick compile, and `-CompilerBin <folder>` points to a g++ outside `C:\msys64`. A plain build without the script:
 
 ```
 g++ -std=c++20 -O3 -DNDEBUG -static -pthread chessical.cpp -o chessical.exe
