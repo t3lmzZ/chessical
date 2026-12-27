@@ -3186,6 +3186,7 @@ public:
             int eval = 0, halfmoves = 0, cont = NO_PIECE, pvLength = 0, cutoffs = 0, reduced = 0;
             bool ttPv = false, inCheck = false;
             u64 threats = 0;                    // the squares the opponent attacks
+            u64 lesser[3] = {};                 // ... with a piece worth less than a knight or bishop, a rook, a queen
             Move excluded, killers[2];
             Move pv[MAX_PLY + 1];
         };
@@ -3247,15 +3248,20 @@ private:
     static u32 minorIndex(const Board& b) { return mix(fold(fold(fold(b.Knights & b.White, b.Knights & b.Black), fold(b.Bishops & b.White, b.Bishops & b.Black)), b.Kings)); }
     static u32 piecesIndex(const Board& b, u64 side) { return mix(fold(fold(fold(b.Knights & side, b.Bishops & side), fold(b.Rooks & side, b.Queens & side)), b.Kings & side)); }
 
-    //every square a side attacks
-    static u64 attackedBy(const Board& b, bool white)
+    //every square the opponent attacks, and which of them with a less valuable piece
+    static void findThreats(const Board& b, Strong::Ply& p)
     {
-        const u64 own = white ? b.White : b.Black, occ = b.White | b.Black, p = b.Pawns & own;
-        u64 a = white ? ((p & 0xFEFEFEFEFEFEFEFEULL) << 7) | ((p & 0x7F7F7F7F7F7F7F7FULL) << 9) : ((p & 0xFEFEFEFEFEFEFEFEULL) >> 9) | ((p & 0x7F7F7F7F7F7F7F7FULL) >> 7);
+        const bool white = b.SideToMove != WHITE;
+        const u64 own = white ? b.White : b.Black, occ = b.White | b.Black, pawns = b.Pawns & own;
+        u64 a = white ? ((pawns & 0xFEFEFEFEFEFEFEFEULL) << 7) | ((pawns & 0x7F7F7F7F7F7F7F7FULL) << 9) : ((pawns & 0xFEFEFEFEFEFEFEFEULL) >> 9) | ((pawns & 0x7F7F7F7F7F7F7F7FULL) >> 7);
+        p.lesser[0] = a;
         for (u64 x = b.Knights & own; x; x = ClearLSB(x)) a |= KnightTargets[LSB(x)];
-        for (u64 x = (b.Bishops | b.Queens) & own; x; x = ClearLSB(x)) a |= GetBishopTargets(occ, LSB(x));
-        for (u64 x = (b.Rooks | b.Queens) & own; x; x = ClearLSB(x)) a |= GetRookTargets(occ, LSB(x));
-        return a | KingTargets[LSB(b.Kings & own)];
+        for (u64 x = b.Bishops & own; x; x = ClearLSB(x)) a |= GetBishopTargets(occ, LSB(x));
+        p.lesser[1] = a;
+        for (u64 x = b.Rooks & own; x; x = ClearLSB(x)) a |= GetRookTargets(occ, LSB(x));
+        p.lesser[2] = a;
+        for (u64 x = b.Queens & own; x; x = ClearLSB(x)) a |= GetQueenTargets(occ, LSB(x));
+        p.threats = a | KingTargets[LSB(b.Kings & own)];
     }
 
     //Static exchange evaluation: does the move win at least 'threshold' if both sides keep capturing on its square with
@@ -3387,6 +3393,7 @@ private:
         const bool hit = TT::strongProbe(current.ZobristHash, ply, tt);
         if (hit && !pv && TT::cuts(tt.type, tt.score, alpha, beta)) return tt.score;
 
+        CHESSICAL_SELFCHECK(if (current.Safe) Check::notInCheck(current);)
         const bool inCheck = !current.Safe && current.isChecked(current.SideToMove);
         const int alpha0 = alpha;
         Board& nxt = positions[ply + 1];
@@ -3396,13 +3403,14 @@ private:
         if (inCheck)
         {
             const u64 evade = current.evasionTargets();
+            CHESSICAL_SELFCHECK(Check::evasions(current, evade);)
             const int first = gen.collectCaptures(current, evade);
             scoreCaptures(first, gen.next);
             for (int i = first; i < gen.next; i++) scores[i] += 1 << 20;
             const int q = gen.collectQuiets(current, evade);
             if (q < gen.next)
             {
-                strongState->ply[ply].threats = attackedBy(current, current.SideToMove != WHITE);
+                findThreats(current, strongState->ply[ply]);
                 const u32 pawnKey = pawnIndex(current);
                 for (int i = q; i < gen.next; i++) scores[i] = quietScore(ply, moves[i], pawnKey);
             }
@@ -3493,15 +3501,17 @@ private:
         const bool hit = !singular && TT::strongProbe(current.ZobristHash, ply, tt);
         Move bm = hit ? TT::fromMove16(current, tt.move) : Move();
         const Move previous = ply > 0 ? played[ply - 1] : Move();
+        if (!bm.isNull()) TT::prefetch(current.hashAfter(bm));
         if (hit && !pv && tt.depth >= d && here.halfmoves < 90 && TT::cuts(tt.type, tt.score, alpha, beta) && (d > 5 || !Tune::S_TTCutNode || cutNode == (tt.score >= beta)))
         {
-            if (tt.score >= beta && !bm.isNull() && bm.isQuiet() && Tune::S_TTHist) { here.threats = attackedBy(current, current.SideToMove != WHITE); learnQuiet(ply, bm, bonusFor(d) * Tune::S_TTHist / 100); }
+            if (tt.score >= beta && !bm.isNull() && bm.isQuiet() && Tune::S_TTHist) { findThreats(current, here); learnQuiet(ply, bm, bonusFor(d) * Tune::S_TTHist / 100); }
             return tt.score;
         }
         if (!singular) here.ttPv = pv || (hit && tt.pv);
         if (root && bm.isNull()) bm = pvBuffer[0];
         const bool ttCapture = !bm.isNull() && !bm.isQuiet();
 
+        CHESSICAL_SELFCHECK(if (current.Safe) Check::notInCheck(current);)
         const bool inCheck = !current.Safe && current.isChecked(current.SideToMove);
         if (!root && here.halfmoves >= 100) return inCheck && !hasLegalMove(ply, gen) ? Ev::checkmate(ply) : 0;
 
@@ -3588,6 +3598,7 @@ private:
         Board::CheckInfo ci;
         current.checkInfo(ci);
         const u64 testMask = inCheck ? ~0ULL : current.legalityTestMask(), evade = inCheck ? current.evasionTargets() : ~0ULL;
+        CHESSICAL_SELFCHECK(if (inCheck) Check::evasions(current, evade);)
 
         //a good capture that beats beta by a lot in a shallower search
         const int high = beta + Tune::S_ProbCut - (improving ? 30 : 0);
@@ -3611,17 +3622,17 @@ private:
             }
         }
 
-        const int us = current.SideToMove == WHITE ? 0 : 1, alpha0 = alpha;
+        const int alpha0 = alpha;
         const Move counterMove = ply > 0 ? S.counter[S.ply[ply - 1].cont] : Move();
         Board& nxt = positions[ply + 1];
-        here.threats = attackedBy(current, us != 0);
+        findThreats(current, here);
         const u32 pawnKey = pawnIndex(current);
         int best = -Ev::CheckmateScore, count = 0, triedQuiets = 0, triedCaptures = 0;
         Move bestMove, quietsTried[64], capturesTried[32];
         const int firstMove = gen.next;
         int next = firstMove, end = firstMove, badFirst = 0, bad = 0;
         enum { Hash, GenCaptures, GoodCaptures, GenQuiets, QuietMoves, Bad, Done } stage = bm.isNull() ? GenCaptures : Hash;
-        bool skipQuiets = false;
+        bool skipQuiets = false, picked = false;            // picked: the best of the remaining moves is already in front
 
         while (stage != Done)
         {
@@ -3636,7 +3647,8 @@ private:
             else if (stage == GoodCaptures)
             {
                 if (next == end) { stage = GenQuiets; continue; }
-                pickBest(next, end);
+                if (!picked) pickBest(next, end);
+                picked = false;
                 order = scores[next]; m = moves[next++];
                 if (m == bm) continue;
                 if (!seeAtLeast(current, m, -order / 64)) { moves[badFirst + bad] = m; scores[badFirst + bad] = order; bad++; continue; }
@@ -3651,7 +3663,8 @@ private:
             else if (stage == QuietMoves)
             {
                 if (next == end || skipQuiets) { stage = Bad; next = badFirst; end = badFirst + bad; continue; }
-                pickBest(next, end);
+                if (!picked) pickBest(next, end);
+                picked = false;
                 order = scores[next]; m = moves[next++];
                 if (m == bm) continue;
             }
@@ -3702,6 +3715,8 @@ private:
             nxt.Safe = noCheck;
             count++;
             strongPlayed(ply, m);
+            //the table's entry for the next move: requested now, it is there when that move's turn comes
+            if (next < end && (stage == GoodCaptures || (stage == QuietMoves && !skipQuiets) || stage == Bad)) { if (stage != Bad) { pickBest(next, end); picked = true; } TT::prefetch(current.hashAfter(moves[next])); }
             const i64 nodesBefore = nodes;
             int newDepth = d - 1 + extension;
             int s;
@@ -3793,17 +3808,6 @@ private:
     void scoreStrongQuiets(int ply, int first, int end, const Board::CheckInfo& ci, const Move& counterMove, u32 pawnKey)
     {
         const Strong::Ply& here = strongState->ply[ply];
-        const Board& b = positions[ply];
-        const bool white = b.SideToMove == WHITE;
-        const u64 enemy = white ? b.Black : b.White, occ = b.White | b.Black, p = b.Pawns & enemy;
-        //squares where a piece is attacked by a less valuable one: [knight / bishop, rook, queen]
-        u64 lesser[3];
-        lesser[0] = !white ? ((p & 0xFEFEFEFEFEFEFEFEULL) << 7) | ((p & 0x7F7F7F7F7F7F7F7FULL) << 9) : ((p & 0xFEFEFEFEFEFEFEFEULL) >> 9) | ((p & 0x7F7F7F7F7F7F7F7FULL) >> 7);
-        lesser[1] = lesser[0];
-        for (u64 x = b.Knights & enemy; x; x = ClearLSB(x)) lesser[1] |= KnightTargets[LSB(x)];
-        for (u64 x = b.Bishops & enemy; x; x = ClearLSB(x)) lesser[1] |= GetBishopTargets(occ, LSB(x));
-        lesser[2] = lesser[1];
-        for (u64 x = b.Rooks & enemy; x; x = ClearLSB(x)) lesser[2] |= GetRookTargets(occ, LSB(x));
         for (int i = first; i < end; i++)
         {
             const Move& q = moves[i];
@@ -3815,7 +3819,7 @@ private:
             if (type >= 2 && type <= 5)
             {
                 static const int worth[6] = { 0, 0, 40, 40, 70, 110 };
-                const u64 t = lesser[type <= 3 ? 0 : type - 3];
+                const u64 t = here.lesser[type <= 3 ? 0 : type - 3];
                 s += (((t >> q.from) & 1) - ((t >> q.to) & 1)) * worth[type] * Tune::S_OrderThreat;
             }
             scores[i] = s;
