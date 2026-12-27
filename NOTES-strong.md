@@ -33,9 +33,25 @@ One technique of version 1 switched off, 0.6 s + 6 ms, about 410 games each:
 
 Speed with a larger network (same evaluation, same nodes, more neurons with zero weights): 512 neurons -10%, 768 -19%, 1024 -28%. So a larger network costs little here.
 
+Later tests of version 2, 0.6 s + 6 ms unless it says otherwise:
+
+| Test | Games | Elo |
+|---|---|---|
+| Repetition one move ahead switched off | 1000 | +7 (-7 to +20), so it stays off |
+| More time when the score falls, 1.2 s + 10 ms | 800 | +7 (-8 to +21) |
+
+## Strong mode's own network
+
+The exact search needs a small network with a limit, strong mode doesn't. So the engine can hold two: `namespace Big` is strong mode's, 512 neurons, 4 king areas, 8 sets of output weights, no tables, no limit. Until one is trained, strong mode uses the small one.
+
+- `tools/selfplay.cpp` plays the training games with strong mode, `tools/train.cpp` trains (0.7 million positions per second on 4 cores), `tools/arena.cpp` compares.
+- For experiments: build with `-DCHESSICAL_NETFILE` and name the network in the environment variable `CHESSICAL_STRONG_NET`.
+- First step: imitate the present evaluation on cheap positions, then learn from the games.
+
 ## Running
 
-- Tuning of 54 numbers (SPSA, `tools/arena.cpp`), 0.6 s + 6 ms, 20,000 pairs of games.
+- Self-play games, 1000 nodes per move, 35% extra positions after a random move.
+- Tuning of 54 numbers (SPSA) stopped after 1,200 of 20,000 pairs of games. It goes on when the new network is in.
 
 ## Ideas, in the order they will be tried
 

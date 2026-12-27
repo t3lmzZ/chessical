@@ -109,7 +109,8 @@ int main(int argc, char** argv)
     initBitboards(); initZobrist();
     bool network = Ev::readNetwork(CHESSICAL_NETWORK);
 #ifdef CHESSICAL_NETFILE
-    { const char* file = std::getenv("CHESSICAL_NET"); network = Ev::loadNetwork(file ? file : "chessical.net"); }
+    if (const char* file = std::getenv("CHESSICAL_NET")) network = Ev::loadNetwork(file);
+    if (const char* file = std::getenv("CHESSICAL_STRONG_NET")) network = network && Big::load(file);
 #endif
     if (!network) { std::printf("no matching network\n"); return 1; }
     Ev::init();
