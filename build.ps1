@@ -9,7 +9,7 @@
 
     .\build.ps1              profile-guided build (about 2 minutes)
     .\build.ps1 -NoPgo       single compile (about 15 seconds)
-    .\build.ps1 -Verify      afterwards prove the exact scores: "verify 7 3 0", about 20 seconds
+    .\build.ps1 -Verify      afterwards prove the exact scores: "verify 7 3 0", about a minute and a half
 
   If running scripts is disabled on this PC:   powershell -ExecutionPolicy Bypass -File build.ps1
 #>

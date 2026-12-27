@@ -4,21 +4,21 @@
 
 **Chessical is a free UCI chess engine for Windows with exact minimax scores.** Every completed iteration of depth *D* reports exactly the score that a plain minimax search of depth *D* computes. All of the engine's speed comes from finding that same value faster, never from searching less.
 
-The engine is a single C++20 file. It is based on [Leorik 1.0](https://github.com/lithander/Leorik) by Thomas Jahn: it uses the same evaluation (tapered piece-square tables), move generator and quiescence search.
+The engine is a single C++20 file. It started as a port of [Leorik 1.0](https://github.com/lithander/Leorik) by Thomas Jahn and still uses its move generator and quiescence search. Since version 2.0 it has its own evaluation: piece-square tables plus a small neural network, trained only on games that Chessical played against itself.
 
 **Website:** [t3lmzz.github.io/chessical](https://t3lmzz.github.io/chessical/) · **Download:** [chessical.exe](https://github.com/t3lmzZ/chessical/releases/latest/download/chessical.exe) (Windows, any x86-64 CPU)
 
-## Chessical 1.1 and Leorik 1.0
+## Chessical 2.0 and Leorik 1.0
 
-Both engines judge positions with the same evaluation and search every move to full depth. Leorik 1.0 is the original, written in C#; Chessical started as a port of it.
+Both engines search every move to full depth. Leorik 1.0 is the original, written in C#. Chessical gets deeper in the same time, and since version 2.0 it also judges positions better.
 
-| | Leorik 1.0 (C#) | Chessical 1.1 |
+| | Leorik 1.0 (C#) | Chessical 2.0 |
 |---|---|---|
-| Playing strength (CCRL Blitz, 1 thread) | 2101 ± 20 | **2270** ± 55 |
-| Time to depth 10, five test positions | 78.1 s | 15.7 s with 1 thread, 1.9 s with 16 |
+| Playing strength (CCRL Blitz, 1 thread) | 2101 ± 20 | **2600** ± 55 |
+| Time to depth 10, five test positions | 93.1 s | 22.1 s with 1 thread, 2.7 s with 16 |
 | Threads | 1 | up to 256 |
 
-The rating of Leorik 1.0 is the one [CCRL](https://computerchess.org.uk/ccrl/404/) publishes. Chessical's was measured in 500 games (50 openings), 100 against each of five engines with CCRL ratings, Leorik 1.0 among them, under CCRL's conditions (1 thread, 128 MB hash, no pondering, time control equal to 2 minutes + 1 second per move on CCRL's reference computer). In the 100 games against Leorik 1.0 it scored 64.5%: 53 wins, 23 draws and 24 losses, a lead of about 100 Elo. The range covers chance, the uncertainty of the opponents' ratings and the differences between opponents: taken one by one, they point to ratings from 2205 to 2345. The games were played with version 1.1; version 1.1.1 only adds the program icon.
+The rating of Leorik 1.0 is the one [CCRL](https://computerchess.org.uk/ccrl/404/) publishes. Chessical's was measured in 479 games (48 openings), 95 or 96 against each of five engines with CCRL ratings, Leorik 1.0 among them, under CCRL's conditions (1 thread, 128 MB hash, no pondering, time control equal to 2 minutes + 1 second per move on CCRL's reference computer). In the 96 games against Leorik 1.0 it scored 95.8%: 88 wins, 8 draws and no losses, a lead of about 540 Elo. The range covers chance, the uncertainty of the opponents' ratings and the differences between opponents: taken one by one, they point to ratings from 2520 to 2645. All five turned out to be much weaker than Chessical 2.0, which scored 90.5% in all, so the rating is an estimate and less certain than the range alone shows. One more game was left out because the opponent crashed.
 
 ## What "exact" means
 
@@ -30,21 +30,33 @@ The search is **full width**. It has no null move, no late move reductions, no f
 
 The transposition table only ends a search with an entry that was searched to exactly the same remaining depth, under the same game history. Only the best move can differ from another exact search, and only among moves with exactly the same score. One theoretical limit remains, as in every engine with a hash table: positions are told apart by a 64-bit key, and two different ones share a key less than once in 100 billion lookups.
 
-**This is checked, not assumed.** The built-in `verify` command searches 44 test positions and compares every completed iteration with an independent, deliberately simple reference search. That reference is plain alpha-beta without a hash table, plus true minimax with no cutoffs at all for the low depths. The released build passes it with 1, 12 and 16 threads without a single mismatch: at depths 7 and 8 on all 44 positions, and at depth 9 on 14 of them.
+**This is checked, not assumed.** The built-in `verify` command searches 44 test positions and compares every completed iteration with an independent, deliberately simple reference search. That reference is plain alpha-beta without a hash table, plus true minimax with no cutoffs at all for the low depths, and it adds up every evaluation from scratch. The released build passes it without a single mismatch: depth 7 on all 44 positions with 1, 12 and 16 threads, depth 8 on all of them with 16, and depth 9 on 14 of them with 12.
 
 This makes Chessical a tool for exact values at a given depth: for checking other engines, for teaching, and for experiments. Because it never prunes, it reaches lower depths in the same time than engines that do.
 
-**Measured:** [Which alpha-beta speedups keep the exact minimax score?](https://t3lmzz.github.io/chessical/exact-alpha-beta/) shows what each exact technique saves, and how often the usual shortcuts change the score. With six of them in a test build, 90 of 352 scores changed.
+**Measured with version 1.1:** [Which alpha-beta speedups keep the exact minimax score?](https://t3lmzz.github.io/chessical/exact-alpha-beta/) shows what each exact technique saves, and how often the usual shortcuts change the score. With six of them in a test build, 90 of 352 scores changed.
+
+## Evaluation
+
+The evaluation judges the positions at the end of every line. It is Chessical's own since version 2.0:
+
+- **Tables:** a midgame and an endgame value for every piece on every square, blended by the material on the board.
+- **Network:** 256 neurons for each side. Every piece on its square adds a row of numbers to them. Each side sees the board from its own end, and mirrored so that its king always stands on files a to d.
+- **Training:** 74 million positions from almost a million games that Chessical played against itself. The first of them were still played with the evaluation of version 1.1 (that of Leorik 1.0), the later ones by ever stronger versions of the network. No games of other engines and no other data were used.
+
+Everything is calculated in whole numbers, so all CPU levels get the same scores. The network adds or takes at most 150 centipawns. That limit is part of the evaluation: thanks to it, the tables alone rule out most moves at the leaves exactly, and the network is only asked when a move comes close to mattering.
+
+The network is stored as text at the end of `chessical.cpp`, so the engine is still a single file.
 
 ## Speed
 
-Measured on an Intel Core i5-13450HX (6 performance + 4 efficiency cores, 16 threads, Windows 11), built with `build.ps1`: the built-in `bench 10` takes 15.0 s with 1 thread and 1.9 s with 16. The threads together search only about 1.2× the nodes of a single thread.
+Measured on an Intel Core i5-13450HX (6 performance + 4 efficiency cores, 16 threads, Windows 11), built with `build.ps1`: the built-in `bench 10` takes 21.9 s with 1 thread and 2.7 s with 16. The threads together search only about 1.2× the nodes of a single thread.
 
 Where the speed comes from, without changing any result:
 
 - **Alpha-beta with principal variation search** and an exact, lock-free transposition table (64-byte buckets of 4 entries).
 - **Cooperative multithreading** in the spirit of ABDADA: threads defer subtrees that another thread is searching right now, leave a subtree as soon as another thread has finished one of its ancestors, and share the best score at principal-variation nodes.
-- **Work at the leaves only where it can matter** (new in 1.1). When the side to move is far behind, most captures can't change the result; they are ruled out by the kind of piece they would take before they are even generated, using an exact integer bound on the evaluation. In check, only king moves, captures of the checking piece and blocks are generated.
+- **Work at the leaves only where it can matter** (new in 1.1). When the side to move is far behind, most captures can't change the result; they are ruled out by the kind of piece they would take before they are even generated, using an exact integer bound on the evaluation. The network is only asked when a move is close to mattering, and without playing it. In check, only king moves, captures of the checking piece and blocks are generated.
 - **Enhanced transposition cutoffs**, and move ordering that tries losing captures last and quiet moves by their history near the root.
 - **Memory-latency hiding.** Hash table buckets are prefetched several moves before they are needed.
 - **One executable for every x86-64 CPU** with four instruction-set levels, chosen at start-up, and **profile-guided optimization**.
@@ -97,7 +109,7 @@ Don't add `-march=native`. The baseline build must run on every x86-64 CPU, and 
 
 ### CPU dispatch
 
-The engine prints the level it picked at start-up and in its UCI name, for example `Chessical 1.1.1 [x86-64-v3+pext]`. All levels search exactly the same tree.
+The engine prints the level it picked at start-up and in its UCI name, for example `Chessical 2.0 [x86-64-v3+pext]`. All levels search exactly the same tree.
 
 | Level | Instructions | CPUs |
 |---|---|---|
@@ -119,7 +131,7 @@ Then sign out and in again. The line `info string Hash 1024 MB, large pages yes`
 
 ## Credits and license
 
-Chessical started as a C++ port of [Leorik](https://github.com/lithander/Leorik) 1.0, a C# engine by Thomas Jahn. The evaluation, move generator and quiescence search are his work. The speed work, the parallel search and the verification were added in Chessical.
+Chessical started as a C++ port of [Leorik](https://github.com/lithander/Leorik) 1.0, a C# engine by Thomas Jahn. The board code, the move generator, the quiescence search and parts of the time control are based on Thomas Jahn's work, and so was the evaluation up to version 1.1. The speed work, the parallel search, the verification and the evaluation of version 2.0 were added in Chessical.
 
 Released under the MIT License, see [LICENSE](LICENSE).
 
