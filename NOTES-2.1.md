@@ -4,14 +4,16 @@ State of the branch, results so far and the next step. Everything here was measu
 
 ## State
 
-- **Work in progress.** The network in `chessical.cpp` is **+31 Elo (+11 to +50)** against that of 2.0 at equal depth 5 (1000 games). Not yet measured with clocks.
-- The search is unchanged and exact: `verify 5 3 0` has 0 mismatches, and all four CPU levels search the same nodes (`bench 7 all` = 29,394,428, `bench 8` = 21,565,477 with 1 thread).
+- **Work in progress.** At equal depth 5 the network in `chessical.cpp` is about **+90 Elo** against that of 2.0, added up from three matches of 1000 games each (+31, +23, +36, each about 19 either way). Not yet measured directly, nor with clocks.
+- The search is unchanged and exact: `verify 5 3 0` has 0 mismatches, and all four CPU levels search the same nodes (1 thread, 64 MB hash: `bench 7 all` = 29,464,626, `bench 8` = 23,981,577).
 
 ## Changes in the engine
 
 - **Squared activation** in the network: the neurons are clipped to 0..255 and squared. Output weights fit into 8 bits, and a network whose sums could leave 32 bits is refused.
 - **Explicit AVX2 switch** (`CHESSICAL_AVX2`): g++ 12 and 13 do not define `__AVX2__` after a target pragma in C++, so builds with them silently used the slower 128-bit code. With g++ 13 this makes the engine 11% faster. Builds with a newer g++ were probably not affected.
-- **Time control**: more time after an iteration that changed the best move, less when the last four iterations agree. The time is planned for 50 moves at the start, and for fewer as the game goes on. Not yet tested in games.
+- **Limit of the network 300 instead of 150 centipawns**: +36 Elo (+17 to +55) at equal depth. The tables alone rule out fewer moves, so the engine needs about 11% more time to the same depth (about 14 Elo). A limit of 200 costs 4% time and is 23 Elo weaker than 300, a limit of 450 is no better and costs another 12%. The README still says 150.
+- **Time control**: more time after an iteration that changed the best move, less when the last four iterations agree. The time is planned for 50 moves at the start, and for fewer as the game goes on. **+24 Elo (+13 to +35)** in 2400 games at 1 s + 10 ms, no game lost on time.
+- **Pawn moves at the leaves** are compared with alpha all at once: 2% faster.
 - **Self-checking build** (`-DCHESSICAL_CHECK`, command `selfcheck`): compares every evaluation, every move judged without playing it, every move left out, every hash key and every skipped test with the long way. Six planted bugs were all found.
 
 ## How the network was trained
@@ -30,12 +32,16 @@ What each part is worth, at equal depth 5 with 17 million positions (800 to 1000
 | Result weight 0.95 | -27 (-49 to -5) |
 | Refuted root moves as extra bounds | -23 (-42 to -3) |
 
+How networks are compared without games: the errors on 160,000 positions searched with 50,000 nodes each. A change of 0.001 on game positions is worth about 50 Elo, and 0.001 on positions taken from the tree of the exact search about 32 Elo. This reproduces all matches so far.
+
 ## Tried and not used
 
 - Iterations in steps of two plies: 9 to 16% faster to depths 7 and 8, 6% slower to depth 9.
 - Killer moves before captures at the leaves when the side is ahead: 40 to 200% slower.
+- Captures of defended pieces by more valuable ones behind the killer moves at the leaves: 0.4% faster at best. With a full exchange evaluation 5% slower.
+- A network in two parts, a small one with a wide limit and a large one with a narrow limit, so that the first decides most moves: about 10 Elo weaker by its errors, about as much as it could save in time.
 - Special rules for drawn endgames: only about 2% of the training games end drawn although the engine sees a clear advantage, and most of those are hard but won.
 
 ## Next step
 
-More games with the new network, then a second training round. After that: 384 or 512 neurons, king areas, eight sets of output weights, and other limits than 150 centipawns.
+More games: the generator runs until about 1 January. At the moment it takes turns with 900, 1800, 3600 and 7200 nodes per move to find out what gives the best network for the same machine time. Then 384 or 512 neurons, king areas and eight sets of output weights with much more data.
