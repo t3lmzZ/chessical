@@ -6,6 +6,8 @@ The selective search (UCI option `Search` = `Strong`), its measurements and what
 
 - `Exact` is still the default and unchanged: same `bench` node counts as the network branch, `verify 5 3 0` with 0 mismatches.
 - The self-checking build (`-DCHESSICAL_CHECK`) covers strong mode: evaluations, hash keys, legality, check flags and evasions without a difference on 8 positions.
+- Strong mode has its own network now (`i1`, embedded). All four CPU levels search the same nodes with it.
+- **Against version 2.0 (2715 on the CCRL Blitz scale): 277 wins, 15 draws, 8 losses**, 2 s + 20 ms, +505 Elo (+443 to +599). Such a large difference says little about the CCRL scale: it still has to be measured against engines around 3000.
 - Nothing here is released.
 
 ## Results so far
@@ -55,6 +57,17 @@ Later tests of version 2, 0.6 s + 6 ms unless it says otherwise:
 The queen: when a queen has just been taken, the evaluation is about 1,000 to 1,100 centipawns down. With 900 for a queen the search didn't
 even look at taking the other queen back.
 
+Later tests with the networks of 27 December, 0.6 s + 6 ms unless it says otherwise:
+
+| Test | Games | Elo |
+|---|---|---|
+| Small network with limit 300 (b8b7e03) against limit 150 (f11863c) | 600 | +28 (+10 to +48) |
+| Large network `f2` against the small one with limit 300 | 600 | -4 (-22 to +15) |
+| Large network `i1` against the small one with limit 300 | 1000 | +5 (-8 to +19) |
+| ... at equal nodes (30,000 per move) | 800 | +29 (+12 to +46) |
+
+So the large network understands more and costs speed: 2.6 against 2.95 million nodes per second. AVX-512 (+1%) and weights of one byte (no gain) don't help, the time goes into reading memory.
+
 ## Strong mode's own network
 
 The exact search needs a small network with a limit, strong mode doesn't. So the engine can hold two: `namespace Big` is strong mode's, 512 neurons, 4 king areas, 8 sets of output weights, no tables, no limit. Until one is trained, strong mode uses the small one.
@@ -74,6 +87,28 @@ First trials, 0.6 s + 6 ms, against the small network before f11863c:
 
 The second one is plain overfitting: the check loss rose from the first epoch on. It takes many more positions, or few epochs at a low rate. The network session imitated 98 million positions (every position after one legal move from a game) and got to a check loss of 0.00035.
 
+### What the training runs of 27 December showed
+
+Check errors on games that were held back (the first column of numbers) and on the **yardstick**: 120,000 positions of held-back games searched with 50,000 nodes each (`selfplay deepen`). 0.0015 on the yardstick was worth about 29 Elo at equal nodes.
+
+| Network | Held-back games | Yardstick |
+|---|---|---|
+| Small network, limit 300 | 0.00907 | 0.01291 |
+| Large, imitation of it only (`d2`: 66 million positions, 3 epochs, rate 0.002) | 0.00900 | 0.01284 |
+| ... then 19 million positions, 5 epochs at rate 0.0005 | 0.00847 | |
+| ... **2.5 epochs at rate 0.00025 (`i1`)** | **0.00830** | **0.01142** |
+| ... the same with half the positions | 0.00833 | |
+| ... with a quarter of the positions | 0.00839 | |
+
+- **Small steps, few epochs.** Rate 0.001 gave 0.00858, 0.0005 gave 0.00847, 0.00025 and 0.0001 about 0.0083.
+- **Positions labelled by very short searches don't help.** 60 nodes (depth 2) are misleading: 0.0104. 250 nodes (depth 5) looked good at the high rate and were useless at the better one.
+- Imitation mixed into the games: 0.0084, worse.
+- **Features that know whether their piece is attacked and defended** (4 states): 0.01106 on the yardstick instead of 0.01142 with the same positions, and the training error falls much further, so more positions should widen the gap. They change 4.5 rows per move and side instead of 2.1 and need the attack maps of both sides. Attacked by a pawn only: 2.2 rows.
+- **More layers** (products of pairs of neurons, 16, 32, 1; 8 sets): 0.01130 instead of 0.01142.
+- Weights limited to one byte: 0.01156.
+
+What decides now is the number of positions. The two larger networks are worth trying again with ten times as many.
+
 What train.cpp leaves out: positions in check, positions whose move is a capture or promotion, and branches whose best answer is one (bit 15 of the move in the file).
 
 With g++ 13 a profile-guided build makes strong mode about 4% slower, not faster. To be compared again with the compiler of the release.
@@ -85,9 +120,9 @@ With g++ 13 a profile-guided build makes strong mode about 4% slower, not faster
 
 ## Running
 
-- Self-play games since 14:21 UTC, 1000 nodes per move, about 16 million positions per hour.
-- Then: imitate the small network on 100 million cheap positions, learn from the games, compare.
-- Then the tuning of 79 numbers (SPSA) with the better network.
+- Self-play games with `i1`, first with 4000 nodes per move, to find out whether fewer, deeper scores teach more than four times as many with 1000 nodes.
+- Then the tuning of 91 numbers (SPSA, about 80,000 games, 9 hours).
+- Then self-play games with the tuned engine, and the next network.
 
 ## Ideas, in the order they will be tried
 
@@ -99,6 +134,6 @@ With g++ 13 a profile-guided build makes strong mode about 4% slower, not faster
 6. Scaling the evaluation by the material left.
 7. Checks in the first ply of the quiescence search.
 8. Threads that search different depths, and a vote for the best move.
-9. A code path for AVX-512 and AVX-VNNI.
+9. (AVX-512: tried, +1%.)
 10. Endgame knowledge: bishops of opposite colors, bishop and knight against king.
 11. A rating against engines around 3000.
