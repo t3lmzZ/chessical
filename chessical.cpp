@@ -609,13 +609,24 @@ namespace Ev
 #ifndef CHESSICAL_LIMIT      // (builds for experiments)
 #define CHESSICAL_LIMIT 150
 #endif
+#ifndef CHESSICAL_AREAS
+#define CHESSICAL_AREAS 1
+#endif
+#ifndef CHESSICAL_SETS
+#define CHESSICAL_SETS 1
+#endif
     constexpr int NetLimit = CHESSICAL_LIMIT;          // the network adds or takes at most this many centipawns
+    constexpr int Areas = CHESSICAL_AREAS;             // a side has its own rows of numbers for each area its king can stand in (see KingArea)
+    constexpr int OutputSets = CHESSICAL_SETS;         // sets of output weights, by the number of pieces on the board
     constexpr int NetRange = NetLimit * PhaseOne;      // the most the network can add, in the units of the scaled evaluation
 
     static int16_t MidgameTables[6 * 64], EndgameTables[6 * 64];       // [piece][square], the mover's 8th rank first
-    alignas(64) static int16_t Features[12 * 64 + 1][Hidden];        // [own or other side's piece, square][neuron]; the last row is zero
-    alignas(64) static int16_t FeatureBias[Hidden], Output[2][Hidden];  // Output: [side to move, other side]
-    static int OutputBias = 0;
+    alignas(64) static int16_t Features[Areas][12 * 64][Hidden];     // [area of the own king][own or other side's piece, square][neuron]
+    alignas(64) static int16_t FeatureBias[Hidden], NoFeature[Hidden];  // (NoFeature: zeros)
+    alignas(64) static int16_t Output[OutputSets][2][Hidden];         // [set][side to move, other side]
+    static int OutputBias[OutputSets];
+    static u8 KingArea[64];                                           // by the king's square seen from its own end, on the files a-d
+    inline int outputSet(int pieces) { return OutputSets == 1 ? 0 : std::min((pieces - 2) * OutputSets / 31, OutputSets - 1); }
     constexpr int MaxOutput = 128;                     // an output weight is at most this large: weight * neuron fits into 16 bits
 
     // both tables in one int: midgame * 65536 + endgame. One load and one add per piece instead of two; the sums
@@ -634,10 +645,14 @@ namespace Ev
     // no sum of the network can leave 32 bits: every output weight fits, and so does the largest possible total
     static bool fitsInt()
     {
-        i64 most = std::abs((i64)OutputBias);
-        for (int side = 0; side < 2; side++)
-            for (int i = 0; i < Hidden; i++) { const int w = std::abs((int)Output[side][i]); if (w > MaxOutput) return false; most += (i64)w * NetMax * NetMax; }
-        return most <= INT_MAX;
+        for (int set = 0; set < OutputSets; set++)
+        {
+            i64 most = std::abs((i64)OutputBias[set]);
+            for (int side = 0; side < 2; side++)
+                for (int i = 0; i < Hidden; i++) { const int w = std::abs((int)Output[set][side][i]); if (w > MaxOutput) return false; most += (i64)w * NetMax * NetMax; }
+            if (most > INT_MAX) return false;
+        }
+        return true;
     }
 
     // reads the network from the text at the end of this file: 6 bits per character ("A" .. "Z" "a" .. "z" "0" .. "9" "+" "-" =
@@ -679,11 +694,10 @@ namespace Ev
         if (row(nullptr, 1) != Hidden) return false;
         row(MidgameTables, 6 * 64);
         row(EndgameTables, 6 * 64);
-        for (int i = 0; i < 12 * 64; i++) row(Features[i], Hidden);
+        for (int a = 0; a < Areas; a++) for (int i = 0; i < 12 * 64; i++) row(Features[a][i], Hidden);
         row(FeatureBias, Hidden);
-        row(Output[0], Hidden);
-        row(Output[1], Hidden);
-        OutputBias = row(nullptr, 1);
+        for (int set = 0; set < OutputSets; set++) { row(Output[set][0], Hidden); row(Output[set][1], Hidden); }
+        for (int set = 0; set < OutputSets; set++) OutputBias[set] = row(nullptr, 1);
         return fitsInt();
     }
 #ifdef CHESSICAL_NETFILE   // builds for experiments: "chessical.net" in the working folder replaces the built-in network
@@ -696,9 +710,10 @@ namespace Ev
         int head[8] = {};
         char map[64];
         bool ok = std::fread(head, 4, 8, f) == 8 && std::fread(map, 1, 64, f) == 64 && head[0] == 0x32544E43 && head[1] == Hidden && head[2] == NetLimit &&
-                  head[3] == NetShift && head[4] == 1 && head[5] == 1 && head[6] == 1;
-        ok = ok && std::fread(MidgameTables, 2, 384, f) == 384 && std::fread(EndgameTables, 2, 384, f) == 384 && std::fread(Features, 2, 768 * Hidden, f) == 768 * Hidden &&
-             std::fread(FeatureBias, 2, Hidden, f) == Hidden && std::fread(Output, 2, 2 * Hidden, f) == 2 * Hidden && std::fread(&OutputBias, 4, 1, f) == 1;
+                  head[3] == NetShift && head[4] == 1 && head[5] == Areas && head[6] == OutputSets;
+        std::memcpy(KingArea, map, 64);
+        ok = ok && std::fread(MidgameTables, 2, 384, f) == 384 && std::fread(EndgameTables, 2, 384, f) == 384 && std::fread(Features, 2, Areas * 768 * Hidden, f) == Areas * 768 * Hidden &&
+             std::fread(FeatureBias, 2, Hidden, f) == Hidden && std::fread(Output, 2, OutputSets * 2 * Hidden, f) == OutputSets * 2 * Hidden && std::fread(OutputBias, 4, OutputSets, f) == OutputSets;
         std::fclose(f);
         return ok && fitsInt();
     }
@@ -805,12 +820,12 @@ namespace Ev
 #endif
 #undef CHESSICAL_VECTOR
     // the network's part of the evaluation in centipawns, from the neurons of the side to move and those of the other side
-    inline int network(const int16_t* us, const int16_t* them)
+    inline int network(const int16_t* us, const int16_t* them, int set)
     {
         Vec s = zero();
         for (int i = 0; i < Hidden; i += Lanes)
-            s = add32(s, add32(weigh(clip(load(us + i)), load(Output[0] + i)), weigh(clip(load(them + i)), load(Output[1] + i))));
-        return std::clamp((sum32(s) + OutputBias) >> NetShift, -NetLimit, NetLimit);
+            s = add32(s, add32(weigh(clip(load(us + i)), load(Output[set][0] + i)), weigh(clip(load(them + i)), load(Output[set][1] + i))));
+        return std::clamp((sum32(s) + OutputBias[set]) >> NetShift, -NetLimit, NetLimit);
     }
 }
 
@@ -918,37 +933,41 @@ struct Board
     // (NetReady), from the position before (see Searcher::needNet): most positions never do
     alignas(32) int16_t Net[2][Ev::Hidden];
     u8 View[2] = { 0, 56 };     // how that side sees a square (xor): upside down for black, mirrored if its king is on e-h
+    u8 Area[2] = { 0, 0 };      // the area its king stands in (Ev::KingArea)
     bool NetReady = false;
     Move Last;                  // the move that led to this position
+
+    inline int pieceSet() const { return Ev::OutputSets == 1 ? 0 : Ev::outputSet(std::popcount(White | Black)); }
+    inline int pieceSetAfter(const Move& m) const { return Ev::OutputSets == 1 ? 0 : Ev::outputSet(std::popcount(White | Black) - (m.target != P::None)); }
 
     //the evaluation, seen by the side to move. Needs the neurons
     inline int signedScore() const
     {
         const int us = SideToMove == WHITE ? 0 : 1;
-        const int value = std::clamp((SideToMove * Eval.scaled() + Ev::PhaseOne * Ev::network(Net[us], Net[us ^ 1])) >> Ev::PhaseShift, -Ev::MaxEval, Ev::MaxEval);
+        const int value = std::clamp((SideToMove * Eval.scaled() + Ev::PhaseOne * Ev::network(Net[us], Net[us ^ 1], pieceSet())) >> Ev::PhaseShift, -Ev::MaxEval, Ev::MaxEval);
         CHESSICAL_SELFCHECK(Check::evaluation(*this, value);)
         return value;
     }
 
     //the neurons of one side added up from its view of all pieces. 'cache' holds the last result for this side with the
     //same view and the pieces it belongs to: only the pieces that have changed since then are added and subtracted
-    struct NetCache { alignas(32) int16_t n[2][2][Ev::Hidden]; u64 bb[2][2][2][6]; bool valid = false; };
+    struct NetCache { alignas(32) int16_t n[2][2 * Ev::Areas][Ev::Hidden]; u64 bb[2][2 * Ev::Areas][2][6]; bool valid = false; };
     static void clearCache(NetCache& c)
     {
-        for (int side = 0; side < 2; side++) for (int m = 0; m < 2; m++) std::memcpy(c.n[side][m], Ev::FeatureBias, sizeof Ev::FeatureBias);
+        for (int side = 0; side < 2; side++) for (int m = 0; m < 2 * Ev::Areas; m++) std::memcpy(c.n[side][m], Ev::FeatureBias, sizeof Ev::FeatureBias);
         std::memset(c.bb, 0, sizeof c.bb);
         c.valid = true;
     }
     __attribute__((noinline)) void refreshNet(int side, NetCache& cache)
     {
-        const int x = View[side], m = x & 1;
+        const int x = View[side], m = 2 * Area[side] + (x & 1);
         int16_t* const n = cache.n[side][m];
         for (int c = 0; c < 2; c++)
             for (int t = 0; t < 6; t++)
             {
                 u64& old = cache.bb[side][m][c][t];
                 const u64 now = BB[c] & BB[t + 2];
-                const int16_t (*rows)[Ev::Hidden] = Ev::Features + (c == side ? 0 : 384) + t * 64;
+                const int16_t (*rows)[Ev::Hidden] = Ev::Features[Area[side]] + (c == side ? 0 : 384) + t * 64;
                 for (u64 bits = now & ~old; bits; bits = ClearLSB(bits))
                 {
                     const int16_t* const row = rows[LSB(bits) ^ x];
@@ -963,11 +982,20 @@ struct Board
             }
         for (int i = 0; i < Ev::Hidden; i += Ev::Lanes) Ev::store(Net[side] + i, Ev::load(n + i));
     }
+    inline void setView(int side, int king) { View[side] = (u8)((side ? 56 : 0) ^ ((king & 4) ? 7 : 0)); Area[side] = Ev::Areas == 1 ? 0 : Ev::KingArea[king ^ View[side]]; }
+    //does a king move change the way its side sees the board: another half (mirrored) or another area?
+    static inline bool changesView(int side, const Move& m)
+    {
+        if ((m.from ^ m.to) & 4) return true;
+        if (Ev::Areas == 1) return false;
+        const int x = (side ? 56 : 0) ^ ((m.from & 4) ? 7 : 0);
+        return Ev::KingArea[m.from ^ x] != Ev::KingArea[m.to ^ x];
+    }
     void refreshNet(NetCache& cache)
     {
         for (int side = 0; side < 2; side++)
         {
-            View[side] = (u8)((side ? 56 : 0) ^ ((LSB(Kings & BB[side]) & 4) ? 7 : 0));
+            setView(side, LSB(Kings & BB[side]));
             refreshNet(side, cache);
         }
         NetReady = true;
@@ -979,18 +1007,19 @@ struct Board
     {
         const Move m = Last;
         const int mover = (m.flags & P::ColorMask) == P::White ? 0 : 1, type = (m.flags & P::TypeMask) >> 2;
-        const bool crossed = type == (P::King >> 2) && ((m.from ^ m.to) & 4);
+        const bool crossed = type == (P::King >> 2) && changesView(mover, m);
         NetReady = true;
-        View[0] = from.View[0]; View[1] = from.View[1];
-        if (__builtin_expect(crossed, 0)) View[mover] ^= 7;
+        View[0] = from.View[0]; View[1] = from.View[1]; Area[0] = from.Area[0]; Area[1] = from.Area[1];
+        if (__builtin_expect(crossed, 0)) setView(mover, m.to);
         if (__builtin_expect(m.flags >= 32, 0)) { refreshNet(0, cache); refreshNet(1, cache); return; }
         const int pm = (type - 1) << 6, victim = m.target ? ((m.target >> 2) - 1) << 6 : -1;
         for (int side = 0; side < 2; side++)
         {
             if (__builtin_expect(crossed && side == mover, 0)) { refreshNet(side, cache); continue; }
             const int x = View[side], own = side == mover ? 0 : 384;
-            const int16_t* const left = Ev::Features[own + pm + (m.from ^ x)], * const arrived = Ev::Features[own + pm + (m.to ^ x)];
-            const int16_t* const taken = Ev::Features[victim >= 0 ? (own ^ 384) + victim + (m.to ^ x) : 768];
+            const int16_t (*rows)[Ev::Hidden] = Ev::Features[Area[side]];
+            const int16_t* const left = rows[own + pm + (m.from ^ x)], * const arrived = rows[own + pm + (m.to ^ x)];
+            const int16_t* const taken = victim >= 0 ? rows[(own ^ 384) + victim + (m.to ^ x)] : Ev::NoFeature;
             for (int i = 0; i < Ev::Hidden; i += Ev::Lanes)
                 Ev::store(Net[side] + i, Ev::sub(Ev::add(Ev::load(from.Net[side] + i), Ev::load(arrived + i)), Ev::add(Ev::load(left + i), Ev::load(taken + i))));
         }
@@ -1000,31 +1029,33 @@ struct Board
     inline int netAfter(const Move& m, NetCache& cache) const
     {
         const int mover = SideToMove == WHITE ? 0 : 1, pm = (((m.flags & P::TypeMask) >> 2) - 1) << 6, victim = m.target ? ((m.target >> 2) - 1) << 6 : -1;
-        if (__builtin_expect((m.flags & P::TypeMask) == P::King && ((m.from ^ m.to) & 4), 0)) return netAfterPlaying(m, cache);
+        if (__builtin_expect((m.flags & P::TypeMask) == P::King && changesView(mover, m), 0)) return netAfterPlaying(m, cache);
+        const int set = pieceSetAfter(m);
         Ev::Vec s = Ev::zero();
         for (int side = 0; side < 2; side++)
         {
             const int x = View[side], own = side == mover ? 0 : 384;
-            const int16_t* const n = Net[side], * const weights = Ev::Output[side == mover ? 1 : 0];
-            const int16_t* const left = Ev::Features[own + pm + (m.from ^ x)], * const arrived = Ev::Features[own + pm + (m.to ^ x)];
-            const int16_t* const taken = Ev::Features[victim >= 0 ? (own ^ 384) + victim + (m.to ^ x) : 768];
+            const int16_t (*rows)[Ev::Hidden] = Ev::Features[Area[side]];
+            const int16_t* const n = Net[side], * const weights = Ev::Output[set][side == mover ? 1 : 0];
+            const int16_t* const left = rows[own + pm + (m.from ^ x)], * const arrived = rows[own + pm + (m.to ^ x)];
+            const int16_t* const taken = victim >= 0 ? rows[(own ^ 384) + victim + (m.to ^ x)] : Ev::NoFeature;
             for (int i = 0; i < Ev::Hidden; i += Ev::Lanes)
                 s = Ev::add32(s, Ev::weigh(Ev::clip(Ev::sub(Ev::add(Ev::load(n + i), Ev::load(arrived + i)), Ev::add(Ev::load(left + i), Ev::load(taken + i)))), Ev::load(weights + i)));
         }
-        return std::clamp((Ev::sum32(s) + Ev::OutputBias) >> Ev::NetShift, -Ev::NetLimit, Ev::NetLimit);
+        return std::clamp((Ev::sum32(s) + Ev::OutputBias[set]) >> Ev::NetShift, -Ev::NetLimit, Ev::NetLimit);
     }
     //the same for all quiet moves of one piece: what they have in common, the neurons without the piece, is computed once
     struct Lifted { bool ready = false; const int16_t (*rows[2])[Ev::Hidden]; alignas(32) int16_t n[2][Ev::Hidden]; };
     inline int netAfterQuiet(const Move& m, Lifted& piece, NetCache& cache) const
     {
-        if (__builtin_expect((m.flags & P::TypeMask) == P::King && ((m.from ^ m.to) & 4), 0)) return netAfterPlaying(m, cache);
-        const int mover = SideToMove == WHITE ? 0 : 1;
+        const int mover = SideToMove == WHITE ? 0 : 1, set = pieceSet();
+        if (__builtin_expect((m.flags & P::TypeMask) == P::King && changesView(mover, m), 0)) return netAfterPlaying(m, cache);
         if (!piece.ready)
         {
             piece.ready = true;
             for (int side = 0; side < 2; side++)
             {
-                piece.rows[side] = Ev::Features + (side == mover ? 0 : 384) + ((((m.flags & P::TypeMask) >> 2) - 1) << 6);
+                piece.rows[side] = Ev::Features[Area[side]] + (side == mover ? 0 : 384) + ((((m.flags & P::TypeMask) >> 2) - 1) << 6);
                 const int16_t* const left = piece.rows[side][m.from ^ View[side]];
                 for (int i = 0; i < Ev::Hidden; i += Ev::Lanes) Ev::store(piece.n[side] + i, Ev::sub(Ev::load(Net[side] + i), Ev::load(left + i)));
             }
@@ -1032,11 +1063,11 @@ struct Board
         Ev::Vec s = Ev::zero();
         for (int side = 0; side < 2; side++)
         {
-            const int16_t* const n = piece.n[side], * const arrived = piece.rows[side][m.to ^ View[side]], * const weights = Ev::Output[side == mover ? 1 : 0];
+            const int16_t* const n = piece.n[side], * const arrived = piece.rows[side][m.to ^ View[side]], * const weights = Ev::Output[set][side == mover ? 1 : 0];
             for (int i = 0; i < Ev::Hidden; i += Ev::Lanes)
                 s = Ev::add32(s, Ev::weigh(Ev::clip(Ev::add(Ev::load(n + i), Ev::load(arrived + i))), Ev::load(weights + i)));
         }
-        return std::clamp((Ev::sum32(s) + Ev::OutputBias) >> Ev::NetShift, -Ev::NetLimit, Ev::NetLimit);
+        return std::clamp((Ev::sum32(s) + Ev::OutputBias[set]) >> Ev::NetShift, -Ev::NetLimit, Ev::NetLimit);
     }
     __attribute__((noinline)) int netAfterPlaying(const Move& m, NetCache& cache) const
     {
@@ -1044,7 +1075,7 @@ struct Board
         after.playMove(*this, m);
         after.updateNet(*this, cache);
         const int us = SideToMove == WHITE ? 0 : 1;
-        return Ev::network(after.Net[us ^ 1], after.Net[us]);
+        return Ev::network(after.Net[us ^ 1], after.Net[us], after.pieceSet());
     }
 
     bool canWhiteCastleLong()  const { return (CastleFlags & WhiteQueensideRookBit) && !((Black | White) & 0x000000000000000EULL); }
@@ -4623,18 +4654,19 @@ namespace Ref
             mg += sign * Ev::MidgameTables[table]; eg += sign * Ev::EndgameTables[table]; phase += Ev::PhaseValues[type];
             for (int side = 0; side < 2; side++)
             {
-                int sq = side ? square[k] ^ 56 : square[k];
-                if ((king[side] & 7) >= 4) sq ^= 7;
-                const int16_t* row = Ev::Features[(color == side ? 0 : 384) + type * 64 + sq];
+                int sq = side ? square[k] ^ 56 : square[k], home = side ? king[side] ^ 56 : king[side];
+                if ((king[side] & 7) >= 4) { sq ^= 7; home ^= 7; }
+                const int16_t* row = Ev::Features[Ev::Areas > 1 ? Ev::KingArea[home] : 0][(color == side ? 0 : 384) + type * 64 + sq];
                 for (int i = 0; i < Ev::Hidden; i++) neuron[side][i] = (int16_t)(neuron[side][i] + row[i]);
             }
         }
         const int us = b.SideToMove == WHITE ? 0 : 1;
-        int out = Ev::OutputBias;
+        const int set = Ev::OutputSets > 1 ? std::min((count - 2) * Ev::OutputSets / 31, Ev::OutputSets - 1) : 0;
+        int out = Ev::OutputBias[set];
         for (int i = 0; i < Ev::Hidden; i++)
         {
             const int own = std::clamp((int)neuron[us][i], 0, 255), other = std::clamp((int)neuron[us ^ 1][i], 0, 255);
-            out += own * own * Ev::Output[0][i] + other * other * Ev::Output[1][i];
+            out += own * own * Ev::Output[set][0][i] + other * other * Ev::Output[set][1][i];
         }
         const int net = std::clamp(out >> Ev::NetShift, -Ev::NetLimit, Ev::NetLimit);
         if (networkPart) *networkPart = net;
