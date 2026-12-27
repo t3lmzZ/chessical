@@ -342,7 +342,7 @@ namespace Tune
     X(CorrPawn, 56) X(CorrPieces, 48) X(CorrMinor, 32) X(CorrCont, 40) X(OrderCheck, 60) X(OrderThreat, 100) \
     X(OrderKiller, 600) X(OrderKiller2, 500) X(OrderCounter, 400) X(OrderVictim, 64) X(HistMain, 64) X(HistCont1, 64) X(HistCont2, 64) X(HistCont4, 32) \
     X(Repeat, 0) X(Threefold, 0) X(BlendMain, 0) X(BlendQuiet, 0) X(BlendRfp, 33) X(SeeHist, 0) X(FutHist, 0) X(SmallProb, 1000) \
-    X(Smp, 0) X(Hindsight, 1) X(AlphaDepth, 1) X(TTCutNode, 1) X(Delta, 30) X(DeltaBig, 150) X(QSee, 0) X(Window, 14) \
+    X(QNew, 1) X(QMoves, 99) X(DeltaNew, 150) X(FutSoft, 1) X(Smp, 0) X(Hindsight, 1) X(AlphaDepth, 1) X(TTCutNode, 1) X(Delta, 30) X(DeltaBig, 150) X(QSee, 0) X(Window, 14) \
     X(TimeDiv, 24) X(TimeInc, 75) X(TimeSoft, 70) X(TimeMost, 300) X(TimeEarly, 100) X(TimeStable, 160) X(TimeStep, 19) X(TimeNodes, 180) X(TimeShare, 110) X(TimeFall, 0) X(TimeFallNow, 0)
 #define X(name, value) CHESSICAL_TUNABLE S_##name = value;
     CHESSICAL_STRONG_TUNABLES(X)
@@ -3682,6 +3682,45 @@ private:
                 return best;
             }
             if (best > alpha) alpha = best;
+            if (Tune::S_QNew)
+            {
+                //Captures of pieces that can't lift the evaluation to alpha, even with a margin, are left out. 'ceiling' is what they
+                //could reach: this node's score isn't certain to be lower than that, so it never says so
+                const u64 enemy = current.SideToMove == WHITE ? current.Black : current.White;
+                const int need = alpha - stand - Tune::S_DeltaNew;
+                int ceiling = best, searched = 0;
+                u64 victims = enemy;
+                for (int t = P::Pawn >> 2; t <= P::Queen >> 2; t++)
+                    if (SeeValue[t] <= need) if (const u64 x = enemy & current.BB[t + 1]) { victims &= ~x; ceiling = std::max(ceiling, alpha - need + SeeValue[t]); }
+                const int first = gen.collectCaptures(current, victims, victims), end = gen.next;
+                if (first < end)
+                {
+                    Board::CheckInfo ci;
+                    current.checkInfo(ci);
+                    const u64 testMask = current.legalityTestMask();
+                    const Move previous = ply > 0 ? played[ply - 1] : Move();
+                    for (int i = first; i < end; i++) scores[i] = SeeValue[moves[i].target >> 2] * Tune::S_OrderVictim / 4 + captureHistory(moves[i]) + (moves[i].flags >= P::KnightPromotion ? ((moves[i].flags & 0xE0) == 160 ? 20000 : -60000) : 0);
+                    for (int i = first; i < end; i++)
+                    {
+                        pickBest(i, end);
+                        const Move m = moves[i];
+                        const bool promotion = m.flags >= P::KnightPromotion;
+                        if (promotion && (m.flags & 0xE0) != 160) break;                        // (they come last)
+                        if (searched >= Tune::S_QMoves && !promotion && m.to != previous.to) continue;
+                        if (!seeAtLeast(current, m, std::max(Tune::S_QSee, need))) { if (need > Tune::S_QSee) ceiling = std::max(ceiling, std::min(alpha, stand + Tune::S_DeltaNew)); continue; }
+                        if (!nxt.playSearch(current, m, Board::needsTest(m, testMask), true)) continue;
+                        nxt.Safe = Board::givesNoCheck(m, ci);
+                        searched++;
+                        strongPlayed(ply, m);
+                        const int s = -strongQuiet(ply + 1, -beta, -alpha, gen);
+                        if (searchStopped()) return 0;
+                        if (s > best) { best = s; if (s > alpha) { alpha = s; bestMove = m; if (pv) strongPV(ply, m); if (s >= beta) break; } }
+                    }
+                }
+                if (best <= alpha0) best = std::max(best, std::min(ceiling, alpha0));
+                TT::strongStore(current.ZobristHash, 0, ply, best >= beta ? TT::GreaterOrEqual : best > alpha0 ? TT::Exact : TT::LessOrEqual, best, raw, pv, bestMove);
+                return best;
+            }
 
             Board::CheckInfo ci;
             current.checkInfo(ci);
@@ -3932,7 +3971,11 @@ private:
                 if (quiet)
                 {
                     if (count >= (Tune::S_LmpBase + d * d) / (improving ? 1 : 2)) skipQuiets = true;
-                    if (!inCheck && noCheck && lmrDepth <= 9 && here.eval + Tune::S_FutBase + Tune::S_Fut * lmrDepth + history * Tune::S_FutHist / 4096 <= alpha) { skipQuiets = true; continue; }
+                    if (!inCheck && noCheck && lmrDepth <= 9)
+                    {
+                        const int reach = here.eval + Tune::S_FutBase + Tune::S_Fut * lmrDepth + history * Tune::S_FutHist / 4096;
+                        if (reach <= alpha) { if (Tune::S_FutSoft) best = std::max(best, reach); skipQuiets = true; continue; }     // (it might reach that much)
+                    }
                     if (lmrDepth <= 5 && history < -Tune::S_HistPrune * d) continue;
                     if (m.flags < 32 && lmrDepth <= 9 && !seeAtLeast(current, m, -Tune::S_SeeQuiet * lmrDepth * lmrDepth)) continue;
                 }
