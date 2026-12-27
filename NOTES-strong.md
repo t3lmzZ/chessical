@@ -40,6 +40,20 @@ Later tests of version 2, 0.6 s + 6 ms unless it says otherwise:
 | Repetition one move ahead switched off | 1000 | +7 (-7 to +20), so it stays off |
 | More time when the score falls, 1.2 s + 10 ms | 800 | +7 (-8 to +21) |
 | The small network of 27 December (f11863c) against the one before | 378 | +59 (+37 to +82) |
+| Null move at all nodes, not only cut nodes | 1000 | -5 (-18 to +9) |
+| No depth correction after a large reduction (hindsight) | 1000 | -3 (-17 to +10) |
+| No reduction of the depth after alpha was raised | 1000 | -1 (-15 to +12) |
+| Table cuts at all nodes | 1000 | -4 (-17 to +10) |
+| Late moves reduced more (base 110, divisor 200) | 1000 | -3 (-16 to +10) |
+| Null move one ply deeper reduced | 1000 | +5 (-9 to +18) |
+| Futility pruning counts what the skipped moves might reach | 1000 | +9 (-6 to +24), kept |
+| Quiescence: captures chosen by piece values alone | 1000 | -25 (-40 to -11) |
+| ... judged by the evaluation after them, queen worth 900 | 1000 | -35 (-48 to -22) |
+| ... queen worth 1130 when leaving out captures | 1000 | +4 (-10 to +18), kept |
+| ... and counting what the captures left out might reach | 1000 | -10 (-25 to +4) |
+
+The queen: when a queen has just been taken, the evaluation is about 1,000 to 1,100 centipawns down. With 900 for a queen the search didn't
+even look at taking the other queen back.
 
 ## Strong mode's own network
 
@@ -66,13 +80,14 @@ With g++ 13 a profile-guided build makes strong mode about 4% slower, not faster
 
 ## Who does what
 
-- The user's PC (RTX 3050) trains the large network until about 13:50 UTC on 27 December and pushes the branch `pc-results`.
-- This cloud session does the search: experiments with single techniques, then tuning.
+- The user's PC (RTX 3050) was to train the large network and push the branch `pc-results`. That session lost its connection at 13:05 UTC on 27 December, nothing has arrived so far.
+- This cloud session makes training games with strong mode and trains the large network on them, and it does the search.
 
 ## Running
 
-- Null move only in cut nodes, hindsight reductions, less depth after alpha was raised, table cuts, reverse futility in PV lines, draw only at the third repetition: each switched off or on, 1000 games.
-- Then the tuning of 54 numbers (SPSA) goes on, 1,200 of 20,000 pairs of games done.
+- Self-play games since 14:21 UTC, 1000 nodes per move, about 16 million positions per hour.
+- Then: imitate the small network on 100 million cheap positions, learn from the games, compare.
+- Then the tuning of 79 numbers (SPSA) with the better network.
 
 ## Ideas, in the order they will be tried
 

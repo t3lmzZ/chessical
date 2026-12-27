@@ -4,11 +4,14 @@
 //   AVX-512: add -DTRAIN_AVX512. Not -march=native, chessical.cpp chooses its instruction sets itself)
 //
 //   train files=<a.gam,b.gam,...> out=<name> [init=<x.flt>] [teacher=<positions per game position>] [epochs=10] [lr=0.001] [lrend=0.01]
-//         [lambda=0.75] [k=0] [batch=16384] [max=<positions>] [power=2] [seed=1] [branch=1]
+//         [lambda=0.75] [k=0] [batch=16384] [max=<positions>] [power=2] [seed=1] [branch=1] [games=0] [areas=1]
 //
 //   out       writes <name>.flt (the numbers as trained, to go on from) and <name>.cbn (for the engine)
 //   teacher   instead of the scores of the games: imitate the present evaluation on positions after 0 to 3 random moves. Such
 //             positions cost next to nothing, and a network that starts from there needs far fewer games
+//   games=1   with teacher: the scores of the games, too. The imitation then keeps the network from learning few games by heart
+//   areas=0   only the rows shared by all king areas learn (for little data)
+//             <name>.best.cbn and .flt are the state with the smallest error on the games held back
 //   lambda    how much the score counts, the rest is the result of the game
 //   k         centipawns per logistic unit; 0: the value that predicts the results of these games best
 //
@@ -92,7 +95,7 @@ static void readGames(const Options& o, std::vector<Position>& train, std::vecto
     std::vector<size_t> games; size_t at = 0;
     auto u16 = [&](size_t i) { return (int)bytes[i] | (int)bytes[i + 1] << 8; };
     while (at + 8 <= bytes.size()) { const size_t size = 8 + 4 * (size_t)u16(at) + 6 * (size_t)u16(at + 4); if (at + size > bytes.size()) break; games.push_back(at); at += size; }
-    const int teacher = (int)o.num("teacher", 0), useBranches = (int)o.num("branch", 1); const u64 seed = (u64)o.num("seed", 1);
+    const int teacher = (int)o.num("teacher", 0), games_ = (int)o.num("games", 0), useBranches = (int)o.num("branch", 1); const u64 seed = (u64)o.num("seed", 1);
     const int threads = (int)std::max(1u, std::thread::hardware_concurrency());
     std::vector<std::vector<Position>> parts(threads), held(threads); std::atomic<size_t> next{ 0 }; std::atomic<i64> bad{ 0 };
     std::vector<std::thread> pool;
@@ -111,7 +114,7 @@ static void readGames(const Options& o, std::vector<Position>& train, std::vecto
                     const Move m = TT::fromMove16(b, (u32)u16(p + 8 + 4 * i));
                     if (m.isNull()) { bad++; break; }
                     const int score = (int16_t)u16(p + 10 + 4 * i);
-                    if (teacher > 0)
+                    if (teacher > 0 && !(games_ && g % 64 == 63))         // (the check is always on the games then)
                     {
                         for (int k = 0; k < teacher; k++)
                         {
@@ -129,7 +132,7 @@ static void readGames(const Options& o, std::vector<Position>& train, std::vecto
                             if (std::abs(v) < 4000) to.push_back(positionOf(x, v, 3));
                         }
                     }
-                    else
+                    if (teacher == 0 || (games_ && g % 64 != 63) || (games_ == 1 && g % 64 == 63))
                     {
                         if (i >= random && std::abs(score) < 5000 && m.isQuiet() && !(m.flags >= P::KnightPromotion && m.flags < P::CastleShort) && !b.isChecked(b.SideToMove)) to.push_back(positionOf(b, score, result));
                         for (; branch < branches; branch++)
@@ -284,6 +287,7 @@ TRAIN_INLINE Vf adam(Vf w, Vf g, float* m, float* v, const Step& s)
 }
 TRAIN_INLINE Vf limited(Vf w) { const Vf a = all(LIMIT); w = w < a ? w : a; return w > -a ? w : -a; }
 
+static bool g_ownAreas = true;
 static void update(Slice& s, const Step& step)
 {
     for (int f = 0; f < 768; f++)
@@ -295,7 +299,7 @@ static void update(Slice& s, const Step& step)
             store(s.shared[f] + j, w);
             for (int a = 0; a < A; a++)
             {
-                const Vf total = limited(w + adam(load(s.own[a][f] + j), g[a], s.ownM[a][f] + j, s.ownV[a][f] + j, step));
+                const Vf total = limited(w + (g_ownAreas ? adam(load(s.own[a][f] + j), g[a], s.ownM[a][f] + j, s.ownV[a][f] + j, step) : load(s.own[a][f] + j)));
                 store(s.own[a][f] + j, total - w); store(s.rows[a][f] + j, total);
             }
         }
@@ -372,6 +376,7 @@ int main(int argc, char** argv)
     const int batch = std::max(1, (int)o.num("batch", 16384) / SUB) * SUB, subs = batch / SUB;
     const double epochs = o.num("epochs", 10), lr = o.num("lr", 0.001), lrend = o.num("lrend", 0.01), decay = o.num("decay", 0.01), power = o.num("power", 2);
     const float lambda = (float)o.num("lambda", 0.75), kf = (float)k;
+    g_ownAreas = o.num("areas", 1) != 0;
     const i64 batches = std::max<i64>(1, (i64)(epochs * train.size() / batch)), n = (i64)train.size();
     std::vector<std::pair<i64, i64>> orders;                        // every epoch visits the positions in another order: position i * a + b
     for (int e = 0; e <= (int)epochs + 1; e++) { i64 a = (i64)(n * (0.3 + 0.4 * (rng() % 1000003) / 1000003.0)) | 1; while (std::gcd(a, n) != 1) a += 2; orders.push_back({ a % n, (i64)(rng() % (u64)n) }); }
@@ -390,9 +395,23 @@ int main(int argc, char** argv)
             else { const double a = std::abs(d); loss[t] += std::pow(a, power); g_error[i] = learn ? (float)(power * std::pow(a, power - 1) * (d > 0 ? 1 : -1) * p * (1 - p) / batch) : 0; }
         }
     };
+    const i64 checks = (i64)std::min<size_t>(check.size(), 1 << 20) / SUB; double least = 1e9;
+    auto checkNow = [&](int t, Slice& s)
+    {
+        for (i64 c = 0; c < checks; c++)
+        {
+            for (int i = SUB * t / T; i < SUB * (t + 1) / T; i++) expand(check[(size_t)(c * SUB + i)], i, lambda, kf);
+            g_barrier.wait(); forward(s, SUB);
+            g_barrier.wait(); errors(t, SUB, false);
+            g_barrier.wait();
+        }
+    };
     auto worker = [&](int t)
     {
         Slice& s = *g_slice[t];
+        checkNow(t, s);
+        if (t == 0) { double e = 0; for (auto& l : loss) { e += l; l = 0; } std::printf("  0.0 epochs  check %.6f\n", e / (double)std::max<i64>(1, checks * SUB)); std::fflush(stdout); }
+        g_barrier.wait();
         i64 k0 = 0; int epoch = 0;
         for (i64 b = 1; b <= batches; b++)
         {
@@ -423,20 +442,14 @@ int main(int argc, char** argv)
             {
                 if (t == 0) { shown = 0; for (auto& l : loss) { shown += l; l = 0; } shown /= (double)batch * (b % (batches / 12 ? batches / 12 : 1) == 0 ? std::max<i64>(1, batches / 12) : b % std::max<i64>(1, batches / 12)); }
                 g_barrier.wait();
-                const i64 m = (i64)std::min<size_t>(check.size(), 1 << 20) / SUB;
-                for (i64 c = 0; c < m; c++)
-                {
-                    for (int i = SUB * t / T; i < SUB * (t + 1) / T; i++) expand(check[(size_t)(c * SUB + i)], i, lambda, kf);
-                    g_barrier.wait(); forward(s, SUB);
-                    g_barrier.wait(); errors(t, SUB, false);
-                    g_barrier.wait();
-                }
+                checkNow(t, s);
                 if (t == 0)
                 {
-                    checked = 0; for (auto& l : loss) { checked += l; l = 0; } checked /= (double)std::max<i64>(1, m * SUB);
+                    checked = 0; for (auto& l : loss) { checked += l; l = 0; } checked /= (double)std::max<i64>(1, checks * SUB);
                     const double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
                     std::printf("%5.1f epochs  training %.6f  check %.6f  rate %.6f  %.2f M/s  %.0f s\n", (double)b * batch / n, shown, checked, rate, b * batch / sec / 1e6, sec); std::fflush(stdout);
                     saveFloat(o.str("out") + ".flt"); saveNetwork(o.str("out") + ".cbn", k);
+                    if (checked < least) { least = checked; saveFloat(o.str("out") + ".best.flt"); saveNetwork(o.str("out") + ".best.cbn", k); }
                 }
                 g_barrier.wait();
             }
