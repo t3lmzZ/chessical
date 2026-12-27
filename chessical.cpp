@@ -339,7 +339,7 @@ namespace Tune
     X(SingularDepth, 6) X(Singular, 24) X(Double, 25) X(Triple, 90) X(Negative, 2) \
     X(Bonus, 170) X(BonusMax, 1600) X(Malus, 170) X(MalusMax, 1600) X(TTHist, 100) X(PriorBonus, 60) X(EvalHist, 6) X(PawnHist, 64) \
     X(CorrPawn, 56) X(CorrPieces, 48) X(CorrMinor, 32) X(CorrCont, 40) X(OrderCheck, 60) X(OrderThreat, 100) \
-    X(Hindsight, 1) X(AlphaDepth, 1) X(TTCutNode, 1) X(Delta, 30) X(QSee, 0) X(Window, 14) X(TimeDiv, 24) X(TimeSoft, 70)
+    X(Repeat, 1) X(Hindsight, 1) X(AlphaDepth, 1) X(TTCutNode, 1) X(Delta, 30) X(QSee, 0) X(Window, 14) X(TimeDiv, 24) X(TimeSoft, 70)
 #define X(name, value) CHESSICAL_TUNABLE S_##name = value;
     CHESSICAL_STRONG_TUNABLES(X)
 #undef X
@@ -3345,6 +3345,54 @@ private:
         if (!(b.Pawns | b.Rooks | b.Queens) && std::popcount(b.Knights | b.Bishops) <= 1) return true;
         return false;
     }
+    //Can the side to move go back to an earlier position with one move? Then it has at least a draw here. A move changes the
+    //key by the same number in both directions, so the moves of all pieces but pawns are kept in a table by that number
+    //(a cuckoo hash table, two places for each: the method of M. van Kervinck)
+    struct Reversible
+    {
+        static constexpr int SIZE = 1 << 13;
+        u64 key[SIZE] = {}; uint16_t squares[SIZE] = {};
+        static inline int first(u64 k) { return (int)(k & (SIZE - 1)); }
+        static inline int second(u64 k) { return (int)((k >> 16) & (SIZE - 1)); }
+        Reversible()
+        {
+            for (int color : { P::White, P::Black })
+                for (int type = P::Knight; type <= P::King; type += 4)
+                    for (int a = 0; a < 64; a++)
+                    {
+                        const u64 to = type == P::Knight ? KnightTargets[a] : type == P::Bishop ? GetBishopTargets(0, a) : type == P::Rook ? GetRookTargets(0, a) : type == P::Queen ? GetQueenTargets(0, a) : KingTargets[a];
+                        for (int b = a + 1; b < 64; b++)
+                        {
+                            if (!((to >> b) & 1)) continue;
+                            u64 k = zPieceSquare(color | type, a) ^ zPieceSquare(color | type, b) ^ ZobristSide;
+                            uint16_t sq = (uint16_t)(a | b << 8);
+                            for (int i = first(k); ; i = i == first(k) ? second(k) : first(k)) { std::swap(key[i], k); std::swap(squares[i], sq); if (!k) break; }
+                        }
+                    }
+        }
+    };
+    bool canRepeat(int ply) const
+    {
+        const int reach = strongState->ply[ply].halfmoves;
+        if (reach < 3) return false;
+        static const Reversible table;
+        const std::vector<u64>& game = gameHistory->keys;                            // (the last one is the root)
+        auto before = [&](int i) { return i <= ply ? positions[ply - i].ZobristHash : game[game.size() - 1 - (i - ply)]; };
+        const int end = std::min(reach, ply + (int)game.size() - 1);
+        const u64 now = positions[ply].ZobristHash;
+        u64 other = now ^ before(1) ^ ZobristSide;
+        for (int i = 3; i <= end; i += 2)
+        {
+            const u64 then = before(i);
+            other ^= before(i - 1) ^ then ^ ZobristSide;
+            if (other != 0) continue;                                                // (the opponent's pieces have to stand where they stood)
+            const u64 k = now ^ then;
+            const int j = table.key[Reversible::first(k)] == k ? Reversible::first(k) : Reversible::second(k);
+            if (table.key[j] == k && !(Between[table.squares[j] & 63][table.squares[j] >> 8] & (positions[ply].White | positions[ply].Black))) return true;
+        }
+        return false;
+    }
+
     inline int drawScore() const { return (int)(nodes & 2) - 1; }       // (never exactly the same: the search keeps looking for other ways)
 
     inline void strongPlayed(int ply, const Move& m)
@@ -3388,6 +3436,7 @@ private:
         nodes++;
         if (forcedCut(ply)) return evaluationAt(ply);
         if (strongDraw(ply)) return drawScore();
+        if (Tune::S_Repeat && alpha < 0 && canRepeat(ply)) { alpha = drawScore(); if (alpha >= beta) return alpha; }
 
         TT::Known tt;
         const bool hit = TT::strongProbe(current.ZobristHash, ply, tt);
@@ -3492,6 +3541,7 @@ private:
         if (!root)
         {
             if (strongDraw(ply)) return drawScore();
+            if (Tune::S_Repeat && alpha < 0 && canRepeat(ply)) { alpha = drawScore(); if (alpha >= beta) return alpha; }
             alpha = std::max(alpha, Ev::checkmate(ply));
             beta = std::min(beta, -Ev::checkmate(ply + 1));
             if (alpha >= beta) return alpha;
