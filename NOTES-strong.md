@@ -6,7 +6,8 @@ The selective search (UCI option `Search` = `Strong`), its measurements and what
 
 - `Exact` is still the default and unchanged: same `bench` node counts as the network branch, `verify 5 3 0` with 0 mismatches.
 - The self-checking build (`-DCHESSICAL_CHECK`) covers strong mode: evaluations, hash keys, legality, check flags and evasions without a difference on 8 positions.
-- Strong mode has its own network now (`i1`, embedded). All four CPU levels search the same nodes with it.
+- Strong mode has its own network (`i2`, embedded). All four CPU levels search the same nodes with it.
+- The numbers in the code are those after 9,775 pairs of tuning games: **+67 Elo (+57 to +77) at 0.6 s + 6 ms, +61 (+46 to +76) at 3 s + 30 ms** against the ones before. The tuning goes on.
 - **Against version 2.0 (2715 on the CCRL Blitz scale): 277 wins, 15 draws, 8 losses**, 2 s + 20 ms, +505 Elo (+443 to +599). Such a large difference says little about the CCRL scale: it still has to be measured against engines around 3000.
 - Nothing here is released.
 
@@ -81,7 +82,14 @@ Groups of values far from the present ones, in the direction of the strongest en
 
 ### Tuning (SPSA) is what helps most
 
-**The numbers after 9,775 of 40,000 pairs of games were already +67 Elo (+57 to +77, 2000 games) better than the ones in the code**, 0.6 s + 6 ms. The run goes on with 15 more numbers (111 altogether).
+The numbers after 9,775 of 40,000 pairs of games against the ones before:
+
+| Time | Games | Elo | Depth |
+|---|---|---|---|
+| 0.6 s + 6 ms (as in the tuning) | 2000 | **+67 (+57 to +77)** | 13.0 / 12.4 |
+| 3 s + 30 ms | 600 | **+61 (+46 to +76)** | 18.4 / 17.1 |
+
+So what is tuned with very short games holds with longer ones. They are in the code now (`tools/numbers.py` writes them there). The run goes on with 15 more numbers (111 altogether).
 
 New ideas, tested one by one against the values in the code (1200 games each):
 
