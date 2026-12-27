@@ -10,7 +10,7 @@
 //   arena spsa <engine> <file> <iterations> <seconds> <seed> <tc ms> <inc ms> <games at once> [rate, normally 0.002] [games file]
 //       the file holds "iter <n>" and lines "<option> <value> <min> <max> <step>"; it is updated as the tuning goes on, so a run
 //       can be stopped and continued. The engine has to be built with -DCHESSICAL_TUNE. tc 0: the increment is the number of
-//       nodes per move
+//       nodes per move, counted as in selfplay.cpp (the iteration that reaches them is finished)
 #define main chessical_main
 #define CHESSICAL_LEVEL 1
 #include "../chessical.cpp"
@@ -274,7 +274,7 @@ static int spsa(const std::vector<std::string>& a)
     for (int t = 0; t < atOnce; t++) threads.emplace_back([&]
     {
         Process p[2];
-        for (auto& q : p) { if (!q.start(cmd)) return; q.send("setoption name Threads value 1"); q.send("setoption name Hash value 16"); q.send("setoption name Move Overhead value 1"); q.send("setoption name Search value Strong"); q.send("isready"); q.wait("readyok"); }
+        for (auto& q : p) { if (!q.start(cmd)) return; q.send("setoption name Threads value 1"); q.send("setoption name Hash value 16"); q.send("setoption name Move Overhead value 1"); q.send("setoption name Search value Strong"); if (moveNodes) q.send("setoption name s_SoftNodes value 1"); q.send("isready"); q.wait("readyok"); }
         while (true)
         {
             std::vector<double> way(numbers.size()); double c, rate; std::string opening;

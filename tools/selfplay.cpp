@@ -9,7 +9,9 @@
 // Every game starts from the normal starting position with 7 to 10 random moves. For some of its positions ("branches") a
 // random move is tried too and the position after it is searched: the search meets many positions no game would reach, and
 // the network has to know those as well. 100 % are one branch per position on average, 300 % three. The nodes are at least as many
-// as asked for: the iteration that reaches them is finished.
+// as asked for: the iteration that reaches them is finished. Positions train can't use (in check, or the best move is a capture or
+// promotion) get a quarter of them.
+// Built with -DCHESSICAL_TUNE, the environment variable CHESSICAL_NUMBERS names a file with lines "s_<Name> <value> ..." for the search.
 // 'expand' adds branches to games that were played before. Its output has the same games, without the scores of the game itself.
 // 'deepen' searches positions of the games that train holds back (one game of 64) and their branches again with more nodes: a
 // yardstick for networks. The other positions get no score.
@@ -36,16 +38,18 @@ struct Player
     std::mt19937_64 rng;
     HistorySet none;
     std::vector<Branch> branches;
-    int search(const Board& b, const HistorySet& history, int half, i64 nodes, Move& best)
+    int search(const Board& b, const HistorySet& history, int half, i64 nodes, Move& best, bool everywhere = false)
     {
         Searcher& s = *searcher;
         s.reset(b, history, false, nodes * 6);
         s.makeSelective(half);
-        do s.searchDeeper(); while (s.complete() && s.depth < 40 && s.nodes < nodes);
-        best = s.bestMove();
+        const bool inCheck = b.isChecked(b.SideToMove);
+        do { s.searchDeeper(); best = s.bestMove(); }
+        while (s.complete() && s.depth < 40 && s.nodes < (!everywhere && (inCheck || noisy(best)) ? nodes / 4 : nodes));
         g_nodes += s.nodes; g_depth += s.depth; g_searches++;
         return b.SideToMove * s.score;
     }
+    static bool noisy(const Move& m) { return !m.isQuiet() || (m.flags >= P::KnightPromotion && m.flags < P::CastleShort); }
     // random moves in a position of the game, other than the one played; the positions after them are searched
     void branch(const Board& b, const Move* list, int n, const Move& played, int ply, int percent, i64 nodes)
     {
@@ -61,8 +65,7 @@ struct Player
             if (!any) continue;
             none.clear(); none.add(x.ZobristHash);
             Move best; const int v = search(x, none, 0, nodes, best);
-            const bool noisy = !best.isQuiet() || (best.flags >= P::KnightPromotion && best.flags < P::CastleShort);
-            branches.push_back({ (uint16_t)ply, (uint16_t)(TT::move16(other) | (noisy ? 0x8000 : 0)), (int16_t)v });
+            branches.push_back({ (uint16_t)ply, (uint16_t)(TT::move16(other) | (noisy(best) ? 0x8000 : 0)), (int16_t)v });
         }
     }
 };
@@ -97,7 +100,7 @@ static void work(FILE* file, std::mutex& mu, int id, i64 nodes, double seconds, 
                 if (m.isNull()) m = list[0];
                 if (ply == random && std::abs(score) > 350) break;        // the random moves have already decided the game
                 const int white = b.SideToMove * score;
-                won = white >= 1500 ? std::max(1, won + 1) : white <= -1500 ? std::min(-1, won - 1) : 0;
+                won = white >= 1200 ? std::max(1, won + 1) : white <= -1200 ? std::min(-1, won - 1) : 0;
                 level = ply > 90 && std::abs(score) <= 4 ? level + 1 : 0;
                 if (won >= 5) result = 2; else if (won <= -5) result = 0; else if (level >= 16) result = 1;
             }
@@ -153,14 +156,14 @@ static void expand(const std::vector<u8>& bytes, const std::vector<size_t>& game
                 if (deepen)
                 {
                     Move best;
-                    if (ply >= random && (int)(player.rng() % 100) < branching && std::abs((int16_t)u16(p + 10 + 4 * (size_t)ply)) < 5000) score = player.search(b, seen, half, branchNodes, best);
+                    if (ply >= random && (int)(player.rng() % 100) < branching && std::abs((int16_t)u16(p + 10 + 4 * (size_t)ply)) < 5000) score = player.search(b, seen, half, branchNodes, best, true);
                     for (; at < old && u16(p + 8 + 4 * (size_t)count + 6 * (size_t)at) == ply; at++)
                     {
                         const int code = u16(p + 10 + 4 * (size_t)count + 6 * (size_t)at);
                         if ((int)(player.rng() % 100) >= branching || (code & 0x8000)) continue;
                         Board x; x.play(b, TT::fromMove16(b, (u32)code));
                         player.none.clear(); player.none.add(x.ZobristHash);
-                        const int v = player.search(x, player.none, 0, branchNodes, best);
+                        const int v = player.search(x, player.none, 0, branchNodes, best, true);
                         player.branches.push_back({ (uint16_t)ply, (uint16_t)code, (int16_t)v });
                     }
                 }
@@ -197,6 +200,24 @@ int main(int argc, char** argv)
     if (const char* file = std::getenv("CHESSICAL_STRONG_NET")) network = network && Big::load(file);
 #endif
     if (!network) { std::printf("no matching network\n"); return 1; }
+#ifdef CHESSICAL_TUNE
+    if (const char* name = std::getenv("CHESSICAL_NUMBERS"))
+    {
+        FILE* f = std::fopen(name, "r"); if (!f) { std::printf("can't read %s\n", name); return 1; }
+        char line[256], number[64]; double value; int set = 0;
+        while (std::fgets(line, sizeof line, f))
+        {
+            if (std::sscanf(line, "s_%63s %lf", number, &value) != 2) continue;
+            bool known = false;
+#define X(n, v) if (!std::strcmp(number, #n)) { Tune::S_##n = (int)std::lround(value); known = true; }
+            CHESSICAL_STRONG_TUNABLES(X)
+#undef X
+            if (!known) { std::printf("%s: no such number\n", number); return 1; }
+            set++;
+        }
+        std::fclose(f); std::printf("%d numbers from %s\n", set, name);
+    }
+#endif
     Ev::init();
     const int hashAt = expanding ? 8 : 6;
     TT::clearThreads = threads; TT::resize(argc > hashAt ? std::atoi(argv[hashAt]) : 32 * threads);
