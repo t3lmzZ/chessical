@@ -205,7 +205,7 @@ static int match(const std::vector<std::string>& a)
         {
             if (!p[e].start(engine[e].cmd)) return;
             p[e].send("uci"); p[e].wait("uciok");
-            p[e].send("setoption name Threads value 1"); p[e].send("setoption name Hash value 16");
+            p[e].send("setoption name Threads value 1"); p[e].send("setoption name Hash value 16"); p[e].send("setoption name Move Overhead value 1");
             for (const auto& o : engine[e].options) { const size_t q = o.find('='); p[e].send("setoption name " + o.substr(0, q) + " value " + o.substr(q + 1)); }
             p[e].send("isready"); p[e].wait("readyok");
         }
@@ -253,7 +253,7 @@ static int spsa(const std::vector<std::string>& a)
     for (int t = 0; t < atOnce; t++) threads.emplace_back([&]
     {
         Process p[2];
-        for (auto& q : p) { if (!q.start(cmd)) return; q.send("setoption name Threads value 1"); q.send("setoption name Hash value 16"); q.send("setoption name Search value Strong"); q.send("isready"); q.wait("readyok"); }
+        for (auto& q : p) { if (!q.start(cmd)) return; q.send("setoption name Threads value 1"); q.send("setoption name Hash value 16"); q.send("setoption name Move Overhead value 1"); q.send("setoption name Search value Strong"); q.send("isready"); q.wait("readyok"); }
         while (true)
         {
             std::vector<double> way(numbers.size()); double c, rate; std::string opening;

@@ -66,6 +66,19 @@ Later tests with the networks of 27 December, 0.6 s + 6 ms unless it says otherw
 | Large network `i1` against the small one with limit 300 | 1000 | +5 (-8 to +19) |
 | ... at equal nodes (30,000 per move) | 800 | +29 (+12 to +46) |
 
+| Network `i2` against `i1` | 600 | +1 (-17 to +19) |
+
+Groups of values far from the present ones, in the direction of the strongest engines, all changed at once (1000 games each):
+
+| Group | Elo |
+|---|---|
+| Narrower margins: reverse futility 50 to depth 12, futility 50 + 60, quiet exchanges 13, ProbCut 100, small ProbCut 190 | -26 (-39 to -13) |
+| Null move: base 5, divisor 107, up to 6 more, margin 190 - 10 per ply | -23 (-37 to -10) |
+| More reductions: base 115, divisor 243, cut nodes 36, hash move is a capture 20, principal variation 26 | +3 (-10 to +16) |
+| Histories: malus 500 to 2200, divisor 4500 | -9 (-23 to +5) |
+| Razoring only much farther below alpha: 210 + 140 d² | -12 (-25 to +1) |
+| Singular extensions with half the margin | +7 (-8 to +21) |
+
 So the large network understands more and costs speed: 2.6 against 2.95 million nodes per second. AVX-512 (+1%) and weights of one byte (no gain) don't help, the time goes into reading memory.
 
 ## Strong mode's own network
@@ -107,6 +120,15 @@ Check errors on games that were held back (the first column of numbers) and on t
 - **More layers** (products of pairs of neurons, 16, 32, 1; 8 sets): 0.01130 instead of 0.01142.
 - Weights limited to one byte: 0.01156.
 
+**Deep scores beat many scores.** The same machine time (1.2 hours) gives 12 million usable positions with 1000 nodes per move or 3.5 million with 4000:
+
+| Games | Yardstick |
+|---|---|
+| 12 million, 1000 nodes | 0.01148 |
+| 3.5 million, 4000 nodes | 0.01138 |
+| 19 million of the first and 3.5 million of the second kind | 0.01124 |
+| ... the second kind counted three times (`i2`) | **0.01118** |
+
 What decides now is the number of positions. The two larger networks are worth trying again with ten times as many.
 
 What train.cpp leaves out: positions in check, positions whose move is a capture or promotion, and branches whose best answer is one (bit 15 of the move in the file).
@@ -120,9 +142,9 @@ With g++ 13 a profile-guided build makes strong mode about 4% slower, not faster
 
 ## Running
 
-- Self-play games with `i1`, first with 4000 nodes per move, to find out whether fewer, deeper scores teach more than four times as many with 1000 nodes.
-- Then the tuning of 91 numbers (SPSA, about 80,000 games, 9 hours).
-- Then self-play games with the tuned engine, and the next network.
+- Since 19:43 UTC on 27 December: tuning of 97 numbers (SPSA, 80,000 games of 0.6 s + 6 ms, about 9 hours) with the network `i2`.
+- Then: compare the tuned numbers with the present ones, also at 3 s + 30 ms; self-play games with 4000 nodes per move; the next network.
+- `build.ps1` now runs strong mode, too, while it collects the profile. Without that, a profile-guided build made strong mode slower. Not yet tried on Windows.
 
 ## Ideas, in the order they will be tried
 

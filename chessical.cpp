@@ -344,7 +344,7 @@ namespace Tune
     X(Repeat, 0) X(Threefold, 0) X(BlendMain, 0) X(BlendQuiet, 0) X(BlendRfp, 33) X(SeeHist, 0) X(FutHist, 0) X(SmallProb, 1000) \
     X(DeltaNew, 150) X(FutSoft, 1) X(Smp, 0) X(Hindsight, 1) X(AlphaDepth, 1) X(TTCutNode, 1) X(Delta, 30) X(QSee, 0) X(Window, 14) \
     X(NullDepth, 43) X(NullSlope, 20) X(ProbImprove, 30) X(HindSum, 110) X(CorrRate, 16) X(LmrPvScore, 8) X(Shallower, 8) X(WindowGrow, 50) X(HistDivCap, 5000) \
-    X(RfpCorr, 0) X(Phase, 0) \
+    X(RfpCorr, 0) X(Phase, 0) X(NullMax, 3) X(IirPv, 1) X(LmrPvNode, 0) X(LmrAll, 0) X(FutLow, 0) \
     X(TimeDiv, 24) X(TimeInc, 75) X(TimeSoft, 70) X(TimeMost, 300) X(TimeEarly, 100) X(TimeStable, 160) X(TimeStep, 19) X(TimeNodes, 180) X(TimeShare, 110) X(TimeFall, 0) X(TimeFallNow, 0)
 #define X(name, value) CHESSICAL_TUNABLE S_##name = value;
     CHESSICAL_STRONG_TUNABLES(X)
@@ -3883,7 +3883,7 @@ private:
             //the opponent may move twice, and it still isn't enough
             if (d >= 2 && (cutNode || !Tune::S_NullCut) && eval >= beta && here.eval >= beta - Tune::S_NullSlope * d + Tune::S_NullMargin && pieces && !previous.isNull() && !Ev::isCheckmate(beta))
             {
-                const int r = Tune::S_NullBase + d * Tune::S_NullDepth / 128 + std::min((eval - beta) / Tune::S_NullDiv, 3);
+                const int r = Tune::S_NullBase + d * Tune::S_NullDepth / 128 + std::min((eval - beta) / Tune::S_NullDiv, Tune::S_NullMax);
                 Board& nxt = positions[ply + 1];
                 TT::prefetch(current.ZobristHash ^ ZobristSide ^ (current.EnPassant ? ZobristFlags[LSB(current.EnPassant)] : 0));
                 if (!Big::ready) needNet(ply); else if (!current.BigReady) computeBig(ply);
@@ -3907,7 +3907,7 @@ private:
                 }
             }
         }
-        if (d >= Tune::S_IirDepth && bm.isNull() && (pv || cutNode) && !singular) d--;             // no idea what to try first: find out with less effort
+        if (d >= Tune::S_IirDepth && bm.isNull() && (pv || cutNode) && !singular) d = pv ? std::max(1, d - Tune::S_IirPv) : d - 1;             // no idea what to try first: find out with less effort
 
         Board::CheckInfo ci;
         current.checkInfo(ci);
@@ -4003,7 +4003,7 @@ private:
                     if (count >= (Tune::S_LmpBase + d * d) / (improving ? 1 : 2)) skipQuiets = true;
                     if (!inCheck && noCheck && lmrDepth <= 9)
                     {
-                        const int reach = here.eval + Tune::S_FutBase + Tune::S_Fut * lmrDepth + history * Tune::S_FutHist / 4096;
+                        const int reach = here.eval + Tune::S_FutBase + Tune::S_Fut * lmrDepth + history * Tune::S_FutHist / 4096 + (best < here.eval - 20 ? Tune::S_FutLow : 0);
                         if (reach <= alpha) { if (Tune::S_FutSoft) best = std::max(best, reach); skipQuiets = true; continue; }     // (it might reach that much)
                     }
                     if (lmrDepth <= 5 && history < -Tune::S_HistPrune * d) continue;
@@ -4052,7 +4052,8 @@ private:
                 if (!improving) r += Tune::S_LmrImprove;
                 if (ttCapture) r += Tune::S_LmrTTCap;
                 if (!noCheck) r -= Tune::S_LmrCheck;
-                if (S.ply[ply + 1].cutoffs > 2) r += Tune::S_LmrCutoffs;
+                if (S.ply[ply + 1].cutoffs > 2) r += Tune::S_LmrCutoffs + (!pv && !cutNode ? Tune::S_LmrAll : 0);
+                if (pv) r -= Tune::S_LmrPvNode;
                 if (m == here.killers[0] || m == here.killers[1] || m == counterMove) r -= Tune::S_LmrKiller;
                 r -= std::abs(correction) * Tune::S_LmrCorr / 16;
                 r -= quiet ? history * 16 / Tune::S_HistDiv : history * 16 / Tune::S_HistDivCap;
@@ -4096,7 +4097,7 @@ private:
                         for (int i = 0; i < triedCaptures; i++) learn(captureHistory(capturesTried[i]), -malus, Strong::HIST_MAX);
                         break;
                     }
-                    if (d > 2 && d < 12 && !Ev::isCheckmate(s) && Tune::S_AlphaDepth) d -= 1;      // the others are less likely to be better still
+                    if (d > 2 && d < 12 && !Ev::isCheckmate(s) && Tune::S_AlphaDepth) d = std::max(1, d - Tune::S_AlphaDepth);      // the others are less likely to be better still
                     alpha = s;
                 }
             }
