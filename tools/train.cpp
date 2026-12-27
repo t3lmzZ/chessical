@@ -4,8 +4,9 @@
 //   AVX-512: add -DTRAIN_AVX512. Not -march=native, chessical.cpp chooses its instruction sets itself)
 //
 //   train files=<a.gam,b.gam,...> out=<name> [init=<x.flt>] [teacher=<positions per game position>] [epochs=10] [lr=0.001] [lrend=0.01]
-//         [lambda=0.75] [k=0] [batch=16384] [max=<positions>] [power=2] [seed=1] [branch=1] [games=0] [areas=1]
+//         [lambda=0.75] [k=0] [batch=16384] [max=<positions>] [power=2] [seed=1] [branch=1] [games=0] [areas=1] [checkfiles=<n>]
 //
+//   checkfiles=n   only the games of the first n files are used to check (those held back from the other files are left out)
 //   out       writes <name>.flt (the numbers as trained, to go on from) and <name>.cbn (for the engine)
 //   teacher   instead of the scores of the games: imitate the present evaluation on positions after 0 to 3 random moves. Such
 //             positions cost next to nothing, and a network that starts from there needs far fewer games
@@ -81,7 +82,7 @@ static int staticEval(Board& b)
 // reads the games and turns them into positions, all threads at once
 static void readGames(const Options& o, std::vector<Position>& train, std::vector<Position>& check)
 {
-    std::vector<u8> bytes;
+    std::vector<u8> bytes; size_t checkEnd = 0; int filesLeft = (int)o.num("checkfiles", 1e6);
     std::stringstream names(o.str("files")); std::string name;
     while (std::getline(names, name, ','))
     {
@@ -91,6 +92,7 @@ static void readGames(const Options& o, std::vector<Position>& train, std::vecto
         const size_t at = bytes.size(); bytes.resize(at + n);
         if (std::fread(bytes.data() + at, 1, n, f) != n) std::exit(1);
         std::fclose(f);
+        if (filesLeft-- > 0) checkEnd = bytes.size();
     }
     std::vector<size_t> games; size_t at = 0;
     auto u16 = [&](size_t i) { return (int)bytes[i] | (int)bytes[i + 1] << 8; };
@@ -98,6 +100,8 @@ static void readGames(const Options& o, std::vector<Position>& train, std::vecto
     const int teacher = (int)o.num("teacher", 0), games_ = (int)o.num("games", 0), useBranches = (int)o.num("branch", 1); const u64 seed = (u64)o.num("seed", 1);
     const int threads = (int)std::max(1u, std::thread::hardware_concurrency());
     std::vector<std::vector<Position>> parts(threads), held(threads); std::atomic<size_t> next{ 0 }; std::atomic<i64> bad{ 0 };
+    const double givenK = o.num("k", 0) > 0 ? o.num("k", 0) : 163, givenLambda = o.num("lambda", 0.75);
+    std::vector<double> present(threads, 0); std::vector<i64> counted(threads, 0);          // the error of the engine's present evaluation on the games held back
     std::vector<std::thread> pool;
     for (int t = 0; t < threads; t++) pool.emplace_back([&, t]
     {
@@ -106,7 +110,18 @@ static void readGames(const Options& o, std::vector<Position>& train, std::vecto
             for (size_t g = block; g < std::min(games.size(), block + 64); g++)
             {
                 const size_t p = games[g]; const int count = u16(p), result = bytes[p + 2], random = bytes[p + 3], branches = u16(p + 4);
-                std::vector<Position>& to = g % 64 == 63 ? held[t] : parts[t];
+                u64 name = 0; for (int i = 0; i < std::min(count, 12); i++) name = (name ^ (u64)u16(p + 8 + 4 * (size_t)i)) * 0x9E3779B97F4A7C15ULL + 1;
+                const bool hold = name >> 58 == 0;                // one of 64 games is held back, chosen by its first moves: the same one in every file
+                if (hold && p >= checkEnd) continue;
+                std::vector<Position>& to = hold ? held[t] : parts[t];
+                auto judge = [&](Board& x, int score, int result)
+                {
+                    if (!hold || (teacher > 0 && !games_)) return;
+                    const bool white = x.SideToMove == WHITE;
+                    const double p = 1 / (1 + std::exp(-staticEval(x) / givenK)), y = 1 / (1 + std::exp(-score / givenK));
+                    const double e = p - (result > 2 ? y : givenLambda * y + (1 - givenLambda) * (white ? result : 2 - result) * 0.5);
+                    present[t] += e * e; counted[t]++;
+                };
                 Board b; boardFromFen(STARTING_POS_FEN, b);
                 int branch = 0;
                 for (int i = 0; i < count; i++)
@@ -114,7 +129,7 @@ static void readGames(const Options& o, std::vector<Position>& train, std::vecto
                     const Move m = TT::fromMove16(b, (u32)u16(p + 8 + 4 * i));
                     if (m.isNull()) { bad++; break; }
                     const int score = (int16_t)u16(p + 10 + 4 * i);
-                    if (teacher > 0 && !(games_ && g % 64 == 63))         // (the check is always on the games then)
+                    if (teacher > 0 && !(games_ && hold))         // (the check is always on the games then)
                     {
                         for (int k = 0; k < teacher; k++)
                         {
@@ -132,9 +147,9 @@ static void readGames(const Options& o, std::vector<Position>& train, std::vecto
                             if (std::abs(v) < 4000) to.push_back(positionOf(x, v, 3));
                         }
                     }
-                    if (teacher == 0 || (games_ && g % 64 != 63) || (games_ == 1 && g % 64 == 63))
+                    if (teacher == 0 || games_)
                     {
-                        if (i >= random && std::abs(score) < 5000 && m.isQuiet() && !(m.flags >= P::KnightPromotion && m.flags < P::CastleShort) && !b.isChecked(b.SideToMove)) to.push_back(positionOf(b, score, result));
+                        if (i >= random && std::abs(score) < 5000 && m.isQuiet() && !(m.flags >= P::KnightPromotion && m.flags < P::CastleShort) && !b.isChecked(b.SideToMove)) { to.push_back(positionOf(b, score, result)); judge(b, score, result); }
                         for (; branch < branches; branch++)
                         {
                             const size_t q = p + 8 + 4 * (size_t)count + 6 * (size_t)branch;
@@ -143,7 +158,7 @@ static void readGames(const Options& o, std::vector<Position>& train, std::vecto
                             const Move other = TT::fromMove16(b, (u32)(code & 0x7FFF));
                             if (!useBranches || (code & 0x8000) || other.isNull() || std::abs(v) >= 5000) continue;
                             Board x; x.play(b, other);
-                            if (!x.isChecked(x.SideToMove)) to.push_back(positionOf(x, v, 3));
+                            if (!x.isChecked(x.SideToMove)) { to.push_back(positionOf(x, v, 3)); judge(x, v, 3); }
                         }
                     }
                     Board x; x.play(b, m); b = x;
@@ -156,6 +171,8 @@ static void readGames(const Options& o, std::vector<Position>& train, std::vecto
     for (auto& p : held) check.insert(check.end(), p.begin(), p.end());
     if (train.size() > most) { std::mt19937_64 rng(seed); std::shuffle(train.begin(), train.end(), rng); train.resize(most); }
     std::printf("%zu games%s, %.2f M positions to train on, %.2f M to check\n", games.size(), bad ? " (some unreadable)" : "", train.size() / 1e6, check.size() / 1e6);
+    double e = 0; i64 n = 0; for (int t = 0; t < threads; t++) { e += present[t]; n += counted[t]; }
+    if (n) std::printf("the engine's present evaluation: check %.6f (k %.0f, lambda %.2f)\n", e / (double)n, givenK, givenLambda);
 }
 
 // ---- the network, as the numbers of T slices of COLS neurons
