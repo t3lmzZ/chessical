@@ -17,7 +17,13 @@
 //   noisy=0   1: also positions of games whose best move is a capture or promotion; 2: such branches, too
 //   dump=<file>  writes kind, score, result and present evaluation of every position held back, 16 bits each
 //   convert=<x.flt> out=<name>   only writes the network for the engine (<name>.cbn) once more, from the numbers as trained
+//   convert=<x.flt,y.flt,...> out=<name>   the average of the numbers of several networks that started from the same one (init=) and saw
+//             the positions in another order (seed=). It is better than each of them: what each learned by chance averages out
+//   share=1   only this share of the games, chosen by seed. For several networks that are averaged afterwards (see convert): they have to
+//             differ in the games they learned from, another order of the same games changes next to nothing
 //   checkfiles=n   only the games of the first n files are used to check (those held back from the other files are left out)
+//   average=1   0.4: from this part of the training on the rate stays as it is, and the network written is the average of all its states
+//             from there on
 //   out       writes <name>.flt (the numbers as trained, to go on from) and <name>.cbn (for the engine)
 //   teacher   instead of the scores of the games: imitate the present evaluation on positions after 0 to 3 random moves. Such
 //             positions cost next to nothing, and a network that starts from there needs far fewer games
@@ -152,7 +158,7 @@ static void readGames(const Options& o, std::vector<Position>& train, std::vecto
     const double givenK = o.num("k", 0) > 0 ? o.num("k", 0) : 163, givenLambda = o.num("lambda", 0.75);
     struct Errors { double sum[3] = {}; i64 n[3] = {}; };                                    // positions of games, after a branch, further on in it
     std::vector<Errors> present(threads);                         // the errors of the engine's present evaluation on the games held back
-    const u64 oneOf = (u64)std::max(1.0, o.num("hold", 64)); const double follow = o.num("follow", 0);
+    const u64 oneOf = (u64)std::max(1.0, o.num("hold", 64)); const double follow = o.num("follow", 0), share = o.num("share", 1);
     const double mix = o.num("mix", 0), extra = o.num("extra", 0); const int noisy = (int)o.num("noisy", 0), branchTimes = (int)o.num("branchtimes", 1), furtherTimes = (int)o.num("furthertimes", 1);
     { std::stringstream list(o.str("ensemble")); std::string net; while (std::getline(list, net, ',')) { g_ensemble.push_back(std::make_unique<Big::Weights>()); if (!Big::load(net.c_str(), *g_ensemble.back())) { std::printf("can't use %s\n", net.c_str()); std::exit(1); } } }
     if ((mix > 0 || extra > 0) && g_ensemble.empty()) { std::printf("mix and extra need an ensemble\n"); std::exit(1); }
@@ -167,6 +173,7 @@ static void readGames(const Options& o, std::vector<Position>& train, std::vecto
                 u64 name = 0; for (int i = 0; i < std::min(count, 12); i++) name = (name ^ (u64)u16(p + 8 + 4 * (size_t)i)) * 0x9E3779B97F4A7C15ULL + 1;
                 const bool hold = oneOf == 64 ? name >> 58 == 0 : (name >> 40) % oneOf == 0;      // chosen by its first moves: the same game in every file
                 if (hold && (p >= checkEnd || !write)) continue;
+                if (!hold && share < 1 && (double)(((seed * 0x9E3779B97F4A7C15ULL ^ (u64)(g + 1) * 0xC2B2AE3D27D4EB4FULL) * 0xD6E8FEB86659FD93ULL) >> 44) >= share * (1 << 20)) continue;
                 auto put = [&](Board& x, int score, int result, int kind)
                 {
                     if (!hold)
@@ -297,6 +304,8 @@ struct Slice
     float part[SUB];
 };
 static Slice* g_slice[T];
+//the numbers of a slice that make up the network, in one piece each
+template <class F> static void numbersOf(Slice& s, F&& f) { f(s.shared[0], 768 * COLS); f(s.own[0][0], A * 768 * COLS); f(s.bias, COLS); f(s.out[0][0], O * 2 * COLS); }
 static float g_outBias[O], g_outBiasG[O], g_outBiasM[O], g_outBiasV[O];
 constexpr float LIMIT = 1.98f;
 
@@ -514,8 +523,18 @@ int main(int argc, char** argv)
     {
         initAreas();
         for (auto& s : g_slice) { s = (Slice*)std::aligned_alloc(64, (sizeof(Slice) + 63) / 64 * 64); std::memset((void*)s, 0, sizeof(Slice)); }
-        if (!loadFloat(o.str("convert"))) { std::printf("can't read %s\n", o.str("convert").c_str()); return 1; }
+        const auto numbers = [&](auto&& f) { for (auto s : g_slice) numbersOf(*s, f); f(g_outBias, O); };
+        std::vector<double> sum; int count = 0; std::stringstream list(o.str("convert")); std::string name;
+        while (std::getline(list, name, ','))
+        {
+            if (!loadFloat(name)) { std::printf("can't read %s\n", name.c_str()); return 1; }
+            size_t at = 0; count++;
+            numbers([&](float* w, int n) { if (sum.size() < at + n) sum.resize(at + n, 0); for (int i = 0; i < n; i++) sum[at++] += w[i]; });
+        }
+        size_t at = 0;
+        numbers([&](float* w, int n) { for (int i = 0; i < n; i++) w[i] = (float)(sum[at++] / count); });
         for (auto s : g_slice) for (int a = 0; a < A; a++) for (int f = 0; f < 768; f++) for (int i = 0; i < COLS; i++) s->rows[a][f][i] = s->shared[f][i] + s->own[a][f][i];
+        if (count > 1 && !saveFloat(o.str("out") + ".flt")) return 1;
         return saveNetwork(o.str("out") + ".cbn", o.num("k", 163)) ? 0 : 1;
     }
     if (o.str("files").empty() || o.str("out").empty()) { std::printf("train files=<a.gam,...> out=<name> ...  (see the top of train.cpp)\n"); return 1; }
@@ -579,9 +598,12 @@ int main(int argc, char** argv)
             g_barrier.wait();
         }
     };
+    const double average = o.num("average", 1); constexpr int EVERY = 20;       // (every 20th state is added)
+    std::vector<double> biasSum(O, 0);
     auto worker = [&](int t)
     {
         Slice& s = *g_slice[t];
+        std::vector<float> sum; int states = 0;
         checkNow(t, s);
         if (t == 0) { double e = 0; for (auto& l : loss) { e += l; l = 0; } std::printf("  0.0 epochs  check %.6f\n", e / (double)std::max<i64>(1, checks * SUB)); std::fflush(stdout); }
         g_barrier.wait();
@@ -600,7 +622,7 @@ int main(int argc, char** argv)
                 g_barrier.wait();
                 k0 += SUB; if (k0 >= n) { k0 = 0; epoch++; }
             }
-            const double part = (double)b / batches, warm = std::min(1.0, b / 200.0), rate = lr * warm * (lrend + (1 - lrend) * 0.5 * (1 + std::cos(3.14159265 * part)));
+            const double part = std::min((double)b / batches, average), warm = std::min(1.0, b / 200.0), rate = lr * warm * (lrend + (1 - lrend) * 0.5 * (1 + std::cos(3.14159265 * part)));
             const Step step{ (float)(rate * std::sqrt(1 - std::pow(0.999, (double)b)) / (1 - std::pow(0.9, (double)b))), (float)(1 - rate * decay) };
             update(s, step);
             if (t == 0)
@@ -610,6 +632,19 @@ int main(int argc, char** argv)
                     g_outBiasM[i] = 0.9f * g_outBiasM[i] + 0.1f * g; g_outBiasV[i] = 0.999f * g_outBiasV[i] + 0.001f * g * g;
                     g_outBias[i] -= step.rate * g_outBiasM[i] / (std::sqrt(g_outBiasV[i]) + 1e-8f);
                 }
+            if (average < 1 && b >= average * batches && (b % EVERY == 0 || b == batches))
+            {
+                size_t at = 0; states++;
+                numbersOf(s, [&](float* w, int n) { if (sum.size() < at + n) sum.resize(at + n, 0); float* const to = sum.data() + at; for (int i = 0; i < n; i++) to[i] += w[i]; at += n; });
+                if (t == 0) for (int i = 0; i < O; i++) biasSum[i] += g_outBias[i];
+                if (b == batches)
+                {
+                    at = 0;
+                    numbersOf(s, [&](float* w, int n) { for (int i = 0; i < n; i++) w[i] = sum[at++] / states; });
+                    for (int a = 0; a < A; a++) for (int f = 0; f < 768; f++) for (int i = 0; i < COLS; i++) s.rows[a][f][i] = s.shared[f][i] + s.own[a][f][i];
+                    if (t == 0) { for (int i = 0; i < O; i++) g_outBias[i] = (float)(biasSum[i] / states); std::printf("  the average of %d states:\n", states); }
+                }
+            }
             g_barrier.wait();
             if (b % std::max<i64>(1, batches / 12) == 0 || b == batches)
             {

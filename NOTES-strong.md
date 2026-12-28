@@ -6,7 +6,8 @@ The selective search (UCI option `Search` = `Strong`), its measurements and what
 
 - `Exact` is still the default and unchanged: same `bench` node counts as the network branch, `verify 5 3 0` with 0 mismatches.
 - The self-checking build (`-DCHESSICAL_CHECK`) covers strong mode: evaluations, hash keys, legality, check flags and evasions without a difference on 8 positions.
-- Strong mode has its own network (`j2`, embedded): 512 neurons with 4 king areas as before, but output weights that depend on **who attacks whom** (see there). **+35 Elo (+29 to +41) at equal nodes** (`j1`, 7820 games) against `i3`. It costs 10 to 12% time; with clocks (1 s + 10 ms) `j2` is +17 (+3 to +31), 800 games.
+- Strong mode has its own network (`m1`, embedded): 512 neurons with 4 king areas as before, but output weights that depend on **who attacks whom** (see there). **+35 Elo (+29 to +41) at equal nodes** (`j1`, 7820 games) against `i3`. It costs 10 to 12% time; with clocks (1 s + 10 ms) `j2` is +17 (+3 to +31), 800 games.
+- `m1` is the **average of two networks** that learned from different shares of the games: **+24 Elo (+18 to +31)** against `j2`, 6088 games at equal nodes, and no slower.
 - The numbers in the code are the second set from the tuning (28 December, the average over pairs 72,000 to 80,000): **+43 Elo (+29 to +58) at 3 s + 30 ms, +19 (+7 to +32) at 0.6 s + 6 ms** against the first set, which was +61 and +67 against the ones before.
 - **Against version 2.0 (2715 on the CCRL Blitz scale): 277 wins, 15 draws, 8 losses**, 2 s + 20 ms, +505 Elo (+443 to +599). Such a large difference says little about the CCRL scale: it still has to be measured against engines around 3000.
 - Nothing here is released.
@@ -250,6 +251,26 @@ For the search the attacks are for free: they are taken over from the evaluation
 | errors to the power of 1.5 instead of 2 | -16 (-24 to -8) | | |
 
 All matches of today together: 0.001 less error on game positions is worth about 85 Elo, on branches about 5. The regression on 90 relations between pieces finds nothing more in game positions after `j2`: what is left are tactics, and what more games can teach.
+
+### The average of several networks
+
+Networks that start from the same numbers (`d2`) and learn a little from different data can simply be averaged, number by number (`train convert=a.flt,b.flt out=...`). What each of them learned by chance averages out, and the engine gets no slower. Errors on the yardstick's game positions, all games until 14:53 on 28 December (27 million positions):
+
+| Network | Error |
+|---|---|
+| `j2` (before) | 0.009971 |
+| all new games counted three times (`c1`) | 0.009887 |
+| ... with another order of the same games (`c2`, `c3`), and the average of these three | 0.009884, 0.009879, 0.009877 |
+| every game once (`w1`) | 0.009843 |
+| three times, but half the rate (`w3`) or half as long (`w4`) | 0.009844, 0.009845 |
+| twice the rate | 0.01005 |
+| without the 12 million positions of the first engine | 0.01004 |
+| half of the games, chosen at random (4 networks), and their average | 0.00995 to 0.00998, 0.009871 |
+| **the average of `w1` and `c1` (`m1`)** | **0.009795** |
+
+Another order alone changes nothing: the networks have to differ in the games they learned from, or in how often they saw them. In the match 0.00018 less error were worth 24 Elo, more than expected.
+
+**Better labels:** compared with the scores of 50,000 nodes, the score of 1000 nodes is off by 0.00455 (squared, in chances to win), averaged with the scores after it (`follow=0.6`) by 0.00398, and with 20% of the network's own opinion by 0.00378. A regression with everything that is known (four scores before, ten after, the result, the network there) gets to 0.00355. Training with 30% of the network's opinion (`mix=0.3`) changes nothing yet (0.009837).
 
 Tried on top of it and not used: which kind of piece hangs (0.01062), pins and pieces attacked twice (0.01060), mobility (0.01060), the number of attackers and the pawns at the king (0.01064), the number of pieces in every group (0.01066), and rows of neurons for the attacked pieces and weak squares themselves (0.01055, but about 8% more time).
 
