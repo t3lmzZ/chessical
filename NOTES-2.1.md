@@ -4,10 +4,9 @@ State of the branch, results so far and the next step. Everything here was measu
 
 ## State
 
-- **+118 Elo (+94 to +144) against 2.0 with clocks**: 600 games at 3 s + 30 ms, balanced random openings with both colors, 1 thread, both engines built with profile-guided optimization, nothing else running. No game was lost on time. (27 December, network from 84 million positions. The 2.0 it played against has the AVX2 switch below, otherwise it would have been 11% slower with this compiler.)
+- **+163 Elo (+137 to +190) against 2.0 with clocks** (28 December): 600 games at 3 s + 30 ms, balanced random openings with both colors, 1 thread, both engines built with profile-guided optimization, nothing else running. No game was lost on time. The same match with the network of 27 December gave +118 (+94 to +144). (The 2.0 it played against has the AVX2 switch below, otherwise it would have been 11% slower with this compiler.)
 - Games between two versions of the same engine usually show more than games against other engines. The rating against others is for the user's PC.
-- **28 December**: king areas, output sets and only the better half of the games: another **+58 Elo (+41 to +74)** at equal depth 5 (1200 games) against the network of that match, about 1% slower. Not yet measured against 2.0.
-- The search is unchanged and exact: `verify 5 3 0` has 0 mismatches, the self-checking build finds no difference in 3.3 million comparisons, and all four CPU levels search the same nodes (1 thread, 64 MB hash: `bench 7 all` = 30,978,176, `bench 8` = 23,292,562).
+- The search is unchanged and exact: `verify 5 3 0` has 0 mismatches, the self-checking build finds no difference in 3.1 million comparisons, and all four CPU levels search the same nodes (1 thread, 64 MB hash: `bench 7 all` = 29,967,525, `bench 8` = 22,082,280).
 - The training goes on until about 1 January.
 
 ## Changes in the engine
@@ -47,6 +46,9 @@ Later findings:
 - **Size again**, with 119 million positions and king areas: 512 neurons are +56 Elo (+37 to +75) at equal depth, but with clocks 512 and 384 are equal to 256 (+0 and +9, both about 20 either way). Inside the generator 512 is best.
 - Imitating 2.0 only helps as a first step. Mixing its evaluations into the later training makes the network worse.
 
+- **28 December, fifth round**: the generator with a 512-neuron network; trained on its 42 million positions and 34 million from the generation before. +45 Elo (+27 to +64) at equal depth for 256 neurons, +22 (+2 to +42) for 512. With clocks 512 and 256 neurons are still equal (+5, -13 to +22, at 2 s + 20 ms); the network in the source has 256.
+- The search of the generator also got singular extensions and a history of move pairs: +40 Elo (+30 to +49) at equal nodes, about +15 in equal time.
+
 How networks are compared without games: the errors on 160,000 positions searched with 50,000 nodes each. A change of 0.001 on game positions is worth about 50 Elo, and 0.001 on positions taken from the tree of the exact search about 32 Elo. This reproduces all matches so far.
 
 ## Tried and not used
@@ -59,4 +61,4 @@ How networks are compared without games: the errors on 160,000 positions searche
 
 ## Next step
 
-More games with the tuned generator, a new network for it about twice a day, and then 384 or 512 neurons, king areas and eight sets of output weights with much more data.
+More games, a new network for the generator about twice a day. At the end the choice between 256, 384 and 512 neurons with a longer time control, because speed counts less there.
