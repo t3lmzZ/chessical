@@ -6,13 +6,15 @@ State of the branch, results so far and the next step. Everything here was measu
 
 - **+118 Elo (+94 to +144) against 2.0 with clocks**: 600 games at 3 s + 30 ms, balanced random openings with both colors, 1 thread, both engines built with profile-guided optimization, nothing else running. No game was lost on time. (27 December, network from 84 million positions. The 2.0 it played against has the AVX2 switch below, otherwise it would have been 11% slower with this compiler.)
 - Games between two versions of the same engine usually show more than games against other engines. The rating against others is for the user's PC.
-- The search is unchanged and exact: `verify 5 3 0` has 0 mismatches, the self-checking build finds no difference in 3.4 million comparisons, and all four CPU levels search the same nodes (1 thread, 64 MB hash: `bench 7 all` = 30,498,203, `bench 8` = 25,212,265).
+- **28 December**: king areas, output sets and only the better half of the games: another **+58 Elo (+41 to +74)** at equal depth 5 (1200 games) against the network of that match, about 1% slower. Not yet measured against 2.0.
+- The search is unchanged and exact: `verify 5 3 0` has 0 mismatches, the self-checking build finds no difference in 3.3 million comparisons, and all four CPU levels search the same nodes (1 thread, 64 MB hash: `bench 7 all` = 30,978,176, `bench 8` = 23,292,562).
 - The training goes on until about 1 January.
 
 ## Changes in the engine
 
 - **Squared activation** in the network: the neurons are clipped to 0..255 and squared. Output weights fit into 8 bits, and a network whose sums could leave 32 bits is refused.
 - **Explicit AVX2 switch** (`CHESSICAL_AVX2`): g++ 12 and 13 do not define `__AVX2__` after a target pragma in C++, so builds with them silently used the slower 128-bit code. With g++ 13 this makes the engine 11% faster. Builds with a newer g++ were probably not affected.
+- **Four king areas** (own king on a1/b1, on c1/d1, on its second rank, further up; always mirrored to the files a-d) with rows of their own, and **eight sets of output weights** by the number of pieces. The text of the network holds the later areas as differences, so the source grows to about 1 MB.
 - **Limit of the network 300 instead of 150 centipawns**: +36 Elo (+17 to +55) at equal depth. The tables alone rule out fewer moves, so the engine needs about 11% more time to the same depth (about 14 Elo). A limit of 200 costs 4% time and is 23 Elo weaker than 300, a limit of 450 is no better and costs another 12%. The README still says 150.
 - **Time control**: more time after an iteration that changed the best move, less when the last four iterations agree. The time is planned for 50 moves at the start, and for fewer as the game goes on. **+24 Elo (+13 to +35)** in 2400 games at 1 s + 10 ms, no game lost on time.
 - **Pawn moves at the leaves** are compared with alpha all at once: 2% faster.
@@ -39,7 +41,9 @@ Later findings:
 - **Thinking time per move of the training games**, for the same machine time: 1800 and 3600 nodes are best and equal, 900 and 7200 are each about 22 Elo worse. For the same number of positions 3600 nodes are clearly better than 1800, so the long run uses 3600.
 - The search of the generator was tuned with 90,000 pairs of games (simultaneous perturbation): +88 Elo at equal nodes.
 - **Size**: with 45 million positions, networks of 192 to 512 neurons come out about equal with clocks. 512 is about 16 Elo better at equal depth and costs about 12% more time. To be repeated with more data.
-- **King areas** (4) need a lower learning rate for their own part, otherwise they get worse. They cost 2.4% speed, eight sets of output weights 0.9%.
+- **King areas** (4) need a lower learning rate for their own part (15%), otherwise they get worse. They cost 2.4% speed, eight sets of output weights 0.9%. With 119 million positions both together gained about 20 Elo, with 45 million nothing.
+- **Quality before quantity**: 59 million positions from longer searches and better networks give a clearly better network than those plus 60 million older ones (about 14 Elo by the errors). The old ones are still good for a first training step.
+- **Size again**, with 119 million positions and king areas: 512 neurons are +56 Elo (+37 to +75) at equal depth, but with clocks 512 and 384 are equal to 256 (+0 and +9, both about 20 either way). Inside the generator 512 is best.
 - Imitating 2.0 only helps as a first step. Mixing its evaluations into the later training makes the network worse.
 
 How networks are compared without games: the errors on 160,000 positions searched with 50,000 nodes each. A change of 0.001 on game positions is worth about 50 Elo, and 0.001 on positions taken from the tree of the exact search about 32 Elo. This reproduces all matches so far.
