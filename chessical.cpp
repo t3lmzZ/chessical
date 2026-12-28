@@ -373,6 +373,8 @@ namespace Tune
     X(DeeperDepth, 2) X(CutoffsMin, 2) X(ThreatMinor, 40) X(ThreatRook, 70) X(ThreatQueen, 110) X(SeeOrder, 64) X(ImproveBy, 0) X(NullVerify, 14) \
     X(LmrHashDepth, 0) X(LmrRecapture, 0) X(LmrEscape, 0) X(LmrInto, 0) X(LmrBelow, 0) X(LmrWorse, 0) X(LmrSingular, 0) X(LmrRaised, 0) X(RfpNoHit, 0) X(RfpHistory, 0) \
     X(NullImprove, 0) X(SingularPv, 100) X(ContBonus, 100) X(CapBonus, 100) X(CapMalus, 100) X(FutCapHist, 0) X(LmpWorse, 0) X(DoubleCap, 0) \
+    X(SeeKnight, 320) X(SeeBishop, 330) X(SeeRook, 500) X(SeeQueen, 900) X(GainPawn, 160) X(GainKnight, 400) X(GainBishop, 420) X(GainRook, 580) X(GainQueen, 1130) \
+    X(LmpPv, 0) X(BonusHash, 0) X(PriorRefute, 0) X(CapThreat, 0) X(TTAge, 8) X(TTKeep, 3) \
     X(TimeDiv, 23) X(TimeInc, 79) X(TimeSoft, 77) X(TimeMost, 350) X(TimeEarly, 89) X(TimeStable, 163) X(TimeStep, 18) X(TimeNodes, 176) X(TimeShare, 113) X(TimeFall, 20) X(TimeFallNow, 9)
 #define X(name, value) CHESSICAL_TUNABLE S_##name = value;
     CHESSICAL_STRONG_TUNABLES(X)
@@ -2311,10 +2313,10 @@ namespace TT   // for the selective search: a layout of its own, with the evalua
             {
                 if (type == None) return;
                 if (!move) move = (u32)(d & 0xFFFF);
-                if (type != Exact && age == 0 && oldDepth > depth + 3 + 2 * pv) return;           // that one says more
+                if (type != Exact && age == 0 && oldDepth > depth + Tune::S_TTKeep + 2 * pv) return;           // that one says more
                 e = &b->e[i]; break;
             }
-            const int value = oldDepth - 8 * age;
+            const int value = oldDepth - Tune::S_TTAge * age;
             if (value < worst) { worst = value; e = &b->e[i]; }
         }
         const u64 data = (u64)move | (u64)(uint16_t)(int16_t)adjustMateDistance(score, ply) << 16 | (u64)(uint16_t)(int16_t)eval << 32 |
@@ -3429,7 +3431,7 @@ public:
         };
         Ply ply[MAX_PLY + 3];
         int16_t quiet[2][4][64 * 64];           // [side][leaves an attacked square * 2 + arrives on one][from, to]
-        int16_t capture[12][64][8];             // [piece][to][captured piece]
+        int16_t capture[2][12][64][8];          // [arrives on an attacked square][piece][to][captured piece]
         int16_t cont[769][768];                 // [piece and square of an earlier move][of this one]
         int16_t pawns[PAWN_SIZE][768];          // [pawn structure][piece and square]
         int16_t low[4][64 * 64];                // [ply][from, to], only for this search
@@ -3452,6 +3454,10 @@ public:
     //called after reset(): this search is a selective one. rootHalfmoves: for the 50-move rule
     void makeSelective(int rootHalfmoves)
     {
+#ifdef CHESSICAL_TUNE
+        const int see[8] = { 0, 100, Tune::S_SeeKnight, Tune::S_SeeBishop, Tune::S_SeeRook, Tune::S_SeeQueen, 0, 0 }, gain[8] = { 0, Tune::S_GainPawn, Tune::S_GainKnight, Tune::S_GainBishop, Tune::S_GainRook, Tune::S_GainQueen, 0, 0 };
+        for (int i = 0; i < 8; i++) { SeeValue[i] = see[i]; MostGain[i] = gain[i]; }
+#endif
         if (!strongState) strongState = std::make_unique<Strong>();
         Strong& S = *strongState;
         if (S.game != TT::gameKey) { S.forget(); S.game = TT::gameKey; }
@@ -3715,7 +3721,7 @@ private:
         if (ply > 1) learn(S.cont[S.ply[ply - 2].cont][pt], bonus, Strong::HIST_MAX);
         if (ply > 3) learn(S.cont[S.ply[ply - 4].cont][pt], bonus, Strong::HIST_MAX);
     }
-    inline int16_t& captureHistory(const Move& m) { return strongState->capture[pieceTo(m) >> 6][m.to][m.target >> 2]; }
+    inline int16_t& captureHistory(const Move& m, int ply) { return strongState->capture[Tune::S_CapThreat ? (strongState->ply[ply].threats >> m.to) & 1 : 0][pieceTo(m) >> 6][m.to][m.target >> 2]; }
     static inline int bonusFor(int d) { return std::min(Tune::S_Bonus * d - Tune::S_BonusLess, Tune::S_BonusMax); }
     static inline int malusFor(int d) { return std::min(Tune::S_Malus * d - Tune::S_MalusLess, Tune::S_MalusMax); }
 
@@ -4015,7 +4021,7 @@ private:
             else if (stage == GenCaptures)
             {
                 next = badFirst = gen.collectCaptures(current, evade); end = gen.next;
-                for (int i = next; i < end; i++) scores[i] = SeeValue[moves[i].target >> 2] * Tune::S_OrderVictim / 4 + captureHistory(moves[i]) + (moves[i].flags >= P::KnightPromotion ? ((moves[i].flags & 0xE0) == 160 ? 20000 : -30000) : 0);
+                for (int i = next; i < end; i++) scores[i] = SeeValue[moves[i].target >> 2] * Tune::S_OrderVictim / 4 + captureHistory(moves[i], ply) + (moves[i].flags >= P::KnightPromotion ? ((moves[i].flags & 0xE0) == 160 ? 20000 : -30000) : 0);
                 stage = GoodCaptures; continue;
             }
             else if (stage == GoodCaptures)
@@ -4058,14 +4064,14 @@ private:
             if (m == excluded) continue;
 
             const bool quiet = m.isQuiet(), noCheck = Board::givesNoCheck(m, ci);
-            const int history = quiet ? rows.score(m) : captureHistory(m);
+            const int history = quiet ? rows.score(m) : captureHistory(m, ply);
             // ---- moves that hardly ever matter are skipped
             if (!root && best > -Ev::CheckmateBase && pieces)
             {
                 const int lmrDepth = std::max(0, d - (reduction(d, count + 1) - history * 16 / Tune::S_HistDiv2) / 16);
                 if (quiet)
                 {
-                    if (count >= (Tune::S_LmpBase + d * d * Tune::S_LmpDepth / 16) * (improving ? 100 : Tune::S_LmpNot) / 100 - (worsening ? Tune::S_LmpWorse : 0)) skipQuiets = true;
+                    if (count >= (Tune::S_LmpBase + d * d * Tune::S_LmpDepth / 16) * (improving ? 100 : Tune::S_LmpNot) / 100 - (worsening ? Tune::S_LmpWorse : 0) + (pv ? Tune::S_LmpPv : 0)) skipQuiets = true;
                     if (!inCheck && noCheck && lmrDepth <= Tune::S_FutDepth)
                     {
                         const int reach = here.eval + Tune::S_FutBase + Tune::S_Fut * lmrDepth + history * Tune::S_FutHist / 4096 + (best < here.eval - 20 ? Tune::S_FutLow : 0);
@@ -4160,7 +4166,7 @@ private:
                     if (s >= beta)
                     {
                         here.cutoffs++;
-                        const int bonus = bonusFor(d + (best > beta + Tune::S_BonusHigh ? 1 : 0)), malus = malusFor(d);
+                        const int bonus = bonusFor(d + (best > beta + Tune::S_BonusHigh ? 1 : 0)) + (m == bm ? Tune::S_BonusHash : 0), malus = malusFor(d);
                         if (quiet)
                         {
                             if (here.killers[0] != m) { here.killers[1] = here.killers[0]; here.killers[0] = m; }
@@ -4168,8 +4174,12 @@ private:
                             learnQuiet(ply, m, bonus);
                             for (int i = 0; i < triedQuiets; i++) learnQuiet(ply, quietsTried[i], Tune::S_MalusIndex ? -malus * 64 / (64 + Tune::S_MalusIndex * i) : -malus);
                         }
-                        else learn(captureHistory(m), bonus * Tune::S_CapBonus / 100, Strong::HIST_MAX);
-                        for (int i = 0; i < triedCaptures; i++) learn(captureHistory(capturesTried[i]), -malus * Tune::S_CapMalus / 100, Strong::HIST_MAX);
+                        else
+                        {
+                            learn(captureHistory(m, ply), bonus * Tune::S_CapBonus / 100, Strong::HIST_MAX);
+                            if (Tune::S_PriorRefute && ply > 0 && !previous.isNull() && previous.isQuiet()) learnQuiet(ply - 1, previous, -malus * Tune::S_PriorRefute / 100);       // the move before allowed this
+                        }
+                        for (int i = 0; i < triedCaptures; i++) learn(captureHistory(capturesTried[i], ply), -malus * Tune::S_CapMalus / 100, Strong::HIST_MAX);
                         break;
                     }
                     if (d > 2 && d < Tune::S_AlphaMax && !Ev::isCheckmate(s) && Tune::S_AlphaDepth) d = std::max(1, d - Tune::S_AlphaDepth);      // the others are less likely to be better still
@@ -4187,7 +4197,7 @@ private:
         {
             //nothing worked here: the move that led to this position was a good one
             if (type == TT::LessOrEqual && !previous.isNull() && previous.isQuiet() && Tune::S_PriorBonus) learnQuiet(ply - 1, previous, bonusFor(d) * Tune::S_PriorBonus / 100);
-            if (Tune::S_PriorCapture && type == TT::LessOrEqual && !previous.isNull() && !previous.isQuiet()) learn(captureHistory(previous), bonusFor(d) * Tune::S_PriorCapture / 100, Strong::HIST_MAX);
+            if (Tune::S_PriorCapture && type == TT::LessOrEqual && !previous.isNull() && !previous.isQuiet()) learn(captureHistory(previous, ply - 1), bonusFor(d) * Tune::S_PriorCapture / 100, Strong::HIST_MAX);
             if (type == TT::LessOrEqual) here.ttPv = here.ttPv || (ply > 0 && S.ply[ply - 1].ttPv && d > 3);
             TT::strongStore(current.ZobristHash, d, ply, type, best, raw, here.ttPv, bestMove);
             //what did the evaluation miss here? (only what the search says for sure, and not what a capture wins)
@@ -4228,8 +4238,12 @@ private:
     }
 
     static constexpr int NO_EVAL = 1 << 20;
-    static constexpr int SeeValue[8] = { 0, 100, 320, 330, 500, 900, 0, 0 };
-    static constexpr int MostGain[8] = { 0, 160, 400, 420, 580, 1130, 0, 0 };      // what taking a piece can add to the evaluation, on a good day
+#ifdef CHESSICAL_TUNE
+    static inline int SeeValue[8] = {}, MostGain[8] = {};           // (set by makeSelective)
+#else
+    static constexpr int SeeValue[8] = { 0, 100, Tune::S_SeeKnight, Tune::S_SeeBishop, Tune::S_SeeRook, Tune::S_SeeQueen, 0, 0 };
+    static constexpr int MostGain[8] = { 0, Tune::S_GainPawn, Tune::S_GainKnight, Tune::S_GainBishop, Tune::S_GainRook, Tune::S_GainQueen, 0, 0 };      // what taking a piece can add to the evaluation, on a good day
+#endif
     i64 rootNodes[64 * 64] = {};
 
     //one iteration of the selective search, with a window around the last score that widens until the score is inside

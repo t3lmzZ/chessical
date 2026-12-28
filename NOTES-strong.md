@@ -162,6 +162,19 @@ Check errors on games that were held back (the first column of numbers) and on t
 
 What decides now is the number of positions. The two larger networks are worth trying again with ten times as many.
 
+**But not deeper than 4000.** 2.2 million positions from tuning games with 70,000 nodes per move taught less than 1.7 million with 4000 (0.00955 against 0.00941 on the yardstick's game positions; part of that is that tuning games end earlier). From there on only the number of positions counts. The generator now spends a quarter of the nodes on positions the trainer can't use.
+
+**How much the score counts against the result of the game** (`lambda`), 4000 games each at 8000 nodes per move against `i2`, which has 0.85:
+
+| Weight of the score | Elo |
+|---|---|
+| 0.50 | -32 (-40 to -25) |
+| 0.70 | -7 (-15 to 0) |
+| 1.00 | -10 (-18 to -3) |
+| 0.85, errors to the power of 2.5 instead of 2 | +1 (-6 to +9) |
+
+So 0.85 stays. The yardstick alone would not have shown it: with 1.00 a network predicts the deep scores as well as with 0.85.
+
 What train.cpp leaves out: positions in check, positions whose move is a capture or promotion, and branches whose best answer is one (bit 15 of the move in the file).
 
 With g++ 13 a profile-guided build makes strong mode about 4% slower, not faster. To be compared again with the compiler of the release.
@@ -173,7 +186,8 @@ With g++ 13 a profile-guided build makes strong mode about 4% slower, not faster
 
 ## Running
 
-- Since 19:43 UTC on 27 December: tuning (SPSA, 60,000 pairs of games of 0.6 s + 6 ms, until about 11 UTC on 28 December) with the network `i2`, now of 154 numbers.
+- Since 19:43 UTC on 27 December: tuning with the network `i2`. First with clocks (0.6 s + 6 ms, 18,571 pairs of games); since 01:15 UTC on 28 December with 8000 nodes per move, which gives three times as many games per hour, now for 157 numbers (all but the time control), until 150,000 pairs, about 10 UTC. Averages over the last part of the run will be tried, too.
+- The tuning games are training data, about 2.8 million positions per hour.
 - Then: compare the tuned numbers with the present ones, also at 3 s + 30 ms; self-play games with 4000 nodes per move; the next network.
 - `build.ps1` now runs strong mode, too, while it collects the profile. Without that, a profile-guided build made strong mode slower. Not yet tried on Windows.
 
