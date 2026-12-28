@@ -4,16 +4,17 @@ State of the branch, results so far and the next step. Everything here was measu
 
 ## State
 
-- **+163 Elo (+137 to +190) against 2.0 with clocks** (28 December): 600 games at 3 s + 30 ms, balanced random openings with both colors, 1 thread, both engines built with profile-guided optimization, nothing else running. No game was lost on time. The same match with the network of 27 December gave +118 (+94 to +144). (The 2.0 it played against has the AVX2 switch below, otherwise it would have been 11% slower with this compiler.)
+- **+189 Elo (+164 to +216) against 2.0 with clocks** (28 December, evening): 600 games at 3 s + 30 ms, balanced random openings with both colors, 1 thread, both engines built with profile-guided optimization, nothing else running. No game was lost on time. The same match gave +163 (+137 to +190) with the network of that morning and +118 (+94 to +144) the day before. (The 2.0 it played against has the AVX2 switch below, otherwise it would have been 11% slower with this compiler.)
+- The network now has **512 neurons**. With enough training it beats the best one with 256 neurons with clocks, too: +26 Elo (+8 to +44), 1000 games at 3 s + 30 ms. The source file grows to 2 MB.
 - Games between two versions of the same engine usually show more than games against other engines. The rating against others is for the user's PC.
-- The search is unchanged and exact: `verify 5 3 0` has 0 mismatches, the self-checking build finds no difference in 3.1 million comparisons, and all four CPU levels search the same nodes (1 thread, 64 MB hash: `bench 7 all` = 29,967,525, `bench 8` = 22,082,280).
+- The search is unchanged and exact: `verify 5 3 0` has 0 mismatches, the self-checking build finds no difference in 3.1 million comparisons, and all four CPU levels search the same nodes (1 thread, 64 MB hash: `bench 7 all` = 30,849,990, `bench 8` = 25,337,324).
 - The training goes on until about 1 January.
 
 ## Changes in the engine
 
 - **Squared activation** in the network: the neurons are clipped to 0..255 and squared. Output weights fit into 8 bits, and a network whose sums could leave 32 bits is refused.
 - **Explicit AVX2 switch** (`CHESSICAL_AVX2`): g++ 12 and 13 do not define `__AVX2__` after a target pragma in C++, so builds with them silently used the slower 128-bit code. With g++ 13 this makes the engine 11% faster. Builds with a newer g++ were probably not affected.
-- **Four king areas** (own king on a1/b1, on c1/d1, on its second rank, further up; always mirrored to the files a-d) with rows of their own, and **eight sets of output weights** by the number of pieces. The text of the network holds the later areas as differences, so the source grows to about 1 MB.
+- **Four king areas** (own king on a1/b1, on c1/d1, on its second rank, further up; always mirrored to the files a-d) with rows of their own, and **eight sets of output weights** by the number of pieces. The text of the network holds the later areas as differences, so the source grows (to 2 MB with 512 neurons).
 - **Limit of the network 300 instead of 150 centipawns**: +36 Elo (+17 to +55) at equal depth. The tables alone rule out fewer moves, so the engine needs about 11% more time to the same depth (about 14 Elo). A limit of 200 costs 4% time and is 23 Elo weaker than 300, a limit of 450 is no better and costs another 12%. The README still says 150.
 - **Time control**: more time after an iteration that changed the best move, less when the last four iterations agree. The time is planned for 50 moves at the start, and for fewer as the game goes on. **+24 Elo (+13 to +35)** in 2400 games at 1 s + 10 ms, no game lost on time.
 - **Pawn moves at the leaves** are compared with alpha all at once: 2% faster.
@@ -49,6 +50,9 @@ Later findings:
 - **28 December, fifth round**: the generator with a 512-neuron network; trained on its 42 million positions and 34 million from the generation before. +45 Elo (+27 to +64) at equal depth for 256 neurons, +22 (+2 to +42) for 512. With clocks 512 and 256 neurons are still equal (+5, -13 to +22, at 2 s + 20 ms); the network in the source has 256.
 - The search of the generator also got singular extensions and a history of move pairs: +40 Elo (+30 to +49) at equal nodes, about +15 in equal time.
 
+- **28 December, evening**: every four hours a new 512-neuron network for the generator, trained from the last 110 million positions and only used if a match doesn't show it to be weaker. Longer training pays off for 512 neurons (+19, +1 to +38, from the same data), but no longer for 256.
+- Tried without gain: other weights for the results (0.75, 0.93) or for the side positions, eight king areas (+14 at equal depth, but 8% slower), the average of several networks.
+
 How networks are compared without games: the errors on 160,000 positions searched with 50,000 nodes each. A change of 0.001 on game positions is worth about 50 Elo, and 0.001 on positions taken from the tree of the exact search about 32 Elo. This reproduces all matches so far.
 
 ## Tried and not used
@@ -61,4 +65,4 @@ How networks are compared without games: the errors on 160,000 positions searche
 
 ## Next step
 
-More games, a new network for the generator about twice a day. At the end the choice between 256, 384 and 512 neurons with a longer time control, because speed counts less there.
+More games and networks until about 1 January, then a long final training and the final checks.
