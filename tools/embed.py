@@ -4,7 +4,8 @@
 
 The format is that of the small network (see Ev::readNetwork): 6 bits per character, every row of numbers starts with 4 bits, k;
 a number z is written as z >> k ones, a zero and the lowest k bits of z, or as 20 ones and 24 bits. The lowest bit of z is the
-sign. The rows of the king areas after the first one hold the difference to the first: they are similar, so that is shorter.
+sign. The rows of the king areas after the first one hold the difference to the first: they are similar, so that is shorter. The
+same goes for the output weights of the first group: they hold the difference to the rows without passed pawns (0 to 7).
 """
 import array, os, re, struct, sys
 
@@ -49,8 +50,9 @@ def main():
     for i, row in enumerate(rows):
         bits.append(write_row(row if i < 768 else [x - y for x, y in zip(row, rows[i % 768])]))
     bits.append(write_row(numbers(hidden)))
-    for _ in range(sets * 2):
-        bits.append(write_row([v * (8 if magic == 0x314E4243 else 1) for v in numbers(hidden)]))
+    output = [[v * (8 if magic == 0x314E4243 else 1) for v in numbers(hidden)] for _ in range(sets * 2)]
+    for i, row in enumerate(output):
+        bits.append(write_row([x - y for x, y in zip(row, output[i & 15])] if 16 <= i < 256 else row))
     biases = struct.unpack_from("<%di" % sets, data, at)
     at += 4 * sets
     if at != len(data):

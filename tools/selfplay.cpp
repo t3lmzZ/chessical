@@ -525,8 +525,8 @@ int main(int argc, char** argv)
     if (!a.empty() && a[0] == "judge")
     {
         initBitboards(); initZobrist();
-        bool network = Ev::readNetwork(CHESSICAL_NETWORK) && (!*CHESSICAL_STRONG_NETWORK || Big::readNetwork(CHESSICAL_STRONG_NETWORK));
-        if (const char* file = std::getenv("CHESSICAL_STRONG_NET")) network = network && Big::load(file);
+        const char* const file = std::getenv("CHESSICAL_STRONG_NET");
+        const bool network = Ev::readNetwork(CHESSICAL_NETWORK) && (file ? Big::load(file) : !*CHESSICAL_STRONG_NETWORK || Big::readNetwork(CHESSICAL_STRONG_NETWORK));
         if (!network) { std::printf("no matching network\n"); return 1; }
         Ev::init();
         a.erase(a.begin());
@@ -555,11 +555,12 @@ int main(int argc, char** argv)
     std::vector<std::pair<i64, int>> mix;
     if (a[2].find(':') != std::string::npos) { std::stringstream parts(a[2]); std::string part; while (std::getline(parts, part, ',')) { const size_t c = part.find(':'); if (c == std::string::npos) { std::printf("nodes: %s?\n", a[2].c_str()); return 1; } mix.push_back({ std::stoll(part.substr(0, c)), std::stoi(part.substr(c + 1)) }); } }
     initBitboards(); initZobrist();
-    bool network = Ev::readNetwork(CHESSICAL_NETWORK) && (!*CHESSICAL_STRONG_NETWORK || Big::readNetwork(CHESSICAL_STRONG_NETWORK));
+    bool network = Ev::readNetwork(CHESSICAL_NETWORK); const char* strongFile = nullptr;
 #ifdef CHESSICAL_NETFILE
     if (const char* file = std::getenv("CHESSICAL_NET")) network = Ev::loadNetwork(file);
-    if (const char* file = std::getenv("CHESSICAL_STRONG_NET")) network = network && Big::load(file);
+    strongFile = std::getenv("CHESSICAL_STRONG_NET");
 #endif
+    network = network && (strongFile ? Big::load(strongFile) : !*CHESSICAL_STRONG_NETWORK || Big::readNetwork(CHESSICAL_STRONG_NETWORK));
     if (!network) { std::printf("no matching network\n"); return 1; }
     Tuner* tuning = nullptr; Numbers playing[2];
 #ifdef CHESSICAL_TUNE

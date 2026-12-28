@@ -6,7 +6,7 @@ The selective search (UCI option `Search` = `Strong`), its measurements and what
 
 - `Exact` is still the default and unchanged: same `bench` node counts as the network branch, `verify 5 3 0` with 0 mismatches.
 - The self-checking build (`-DCHESSICAL_CHECK`) covers strong mode: evaluations, hash keys, legality, check flags and evasions without a difference on 8 positions.
-- Strong mode has its own network (`i3`, embedded). It is `i2` trained once more with better labels (see "Averaged scores"): +8 Elo (+1 to +15) at 8000 nodes.
+- Strong mode has its own network (`j2`, embedded): 512 neurons with 4 king areas as before, but output weights that depend on **who attacks whom** (see there). **+35 Elo (+29 to +41) at equal nodes** (`j1`, 7820 games) against `i3`. It costs 10 to 12% time; with clocks (1 s + 10 ms) `j2` is +17 (+3 to +31), 800 games.
 - The numbers in the code are the second set from the tuning (28 December, the average over pairs 72,000 to 80,000): **+43 Elo (+29 to +58) at 3 s + 30 ms, +19 (+7 to +32) at 0.6 s + 6 ms** against the first set, which was +61 and +67 against the ones before.
 - **Against version 2.0 (2715 on the CCRL Blitz scale): 277 wins, 15 draws, 8 losses**, 2 s + 20 ms, +505 Elo (+443 to +599). Such a large difference says little about the CCRL scale: it still has to be measured against engines around 3000.
 - Nothing here is released.
@@ -126,6 +126,12 @@ The tuning games are saved as training data (`arena ... -games`), but see above.
 | Futility pruning for good captures, too (200 centipawns more) | the same, 10205 games | -2 (-7 to +3) |
 | 4 threads: half of the helpers one iteration ahead | 1 s + 10 ms, 300 games | -17 (-36 to +1) |
 | 4 threads: every thread finishes its own iterations | 1 s + 10 ms, 400 games | -6 (-23 to +10) |
+| Quiet checks in the first ply of the quiescence search | 3000 nodes and time, 8292 games | -6 (-11 to 0) |
+| The second move not reduced either | the same, 4375 games | -17 (-25 to -9) |
+| Null move at all nodes | the same, 4467 games | -2 (-9 to +6) |
+| No null move when a piece is attacked by a cheaper one (60 centipawns more) | the same, 4701 games | -2 (-9 to +6) |
+
+**Used:** the opponent's possible repetition one move ahead (`Repeat`), **+9 (+4 to +14)** in 9736 games. No reverse futility pruning by less than 60 centipawns when a piece is attacked by a cheaper one (`RfpThreat`), +6 (+2 to +11) in 13,580 games; 120 and more were worse.
 
 For comparison: **4 threads against 1: +105 (+73 to +140)**, 160 games at 1 s + 10 ms on 4 cores.
 
@@ -210,6 +216,27 @@ What train.cpp leaves out: positions in check, positions whose move is a capture
 
 With g++ 13 a profile-guided build makes strong mode about 4% slower, not faster. To be compared again with the compiler of the release.
 
+### Who attacks whom
+
+The network adds up numbers for pieces on squares. It can't see that a knight on e5 is attacked by a pawn on d4: that is a relation between two pieces. A regression of its errors on 64 such relations showed what is missing (yardstick, `i3`: 0.011121 with a constant, 0.010877 with all of them): pieces attacked by cheaper ones, pieces that are attacked and not defended, and safe checks; mobility and pins tell it hardly anything new.
+
+Adding these to the evaluation as numbers would help a little. Much more helps to let the **output weights depend on them**: the position decides which rows of weights are added up (`Board::outputRows`), three of them, with four classes per side for each property.
+
+| Output weights by | Yardstick |
+|---|---|
+| number of pieces only (`i3`) | 0.01116 |
+| ... and attacked by cheaper ones, yes or no for each side | 0.01102 |
+| ... and safe checks | 0.01085 |
+| ... and undefended pieces (64 states in one set) | 0.01078 |
+| three groups added up instead: attacked pieces, undefended pieces, safe checks | 0.01074 |
+| ... with weak squares around the king and passed pawns | 0.01067 |
+| **pieces + passed pawns; attacked + undefended; checks + weak squares at the king (`j1`)** | **0.01063** |
+| ... with the first 2.7 million positions of the new games, three times (`j2`) | 0.01054 |
+
+For the search the attacks are for free: they are taken over from the evaluation.
+
+Tried on top of it and not used: which kind of piece hangs (0.01062), pins and pieces attacked twice (0.01060), mobility (0.01060), the number of attackers and the pawns at the king (0.01064), the number of pieces in every group (0.01066), and rows of neurons for the attacked pieces and weak squares themselves (0.01055, but about 8% more time).
+
 ## Who does what
 
 - The user's PC (RTX 3050) was to train the large network and push the branch `pc-results`. That session lost its connection at 13:05 UTC on 27 December, nothing has arrived so far.
@@ -217,7 +244,7 @@ With g++ 13 a profile-guided build makes strong mode about 4% slower, not faster
 
 ## Running
 
-- Since 05:49 UTC on 28 December: training games with the second set of numbers and `i2`, 2500 nodes per move (4000 on average, since the iteration that reaches them is finished), 35% side branches.
+- Since 05:49 UTC on 28 December: training games with the second set of numbers, 2500 nodes per move (4000 on average, since the iteration that reaches them is finished), 35% side branches; since 10:41 with `j2`.
 - About twice a day a new network from all games so far, also with 768 and 1024 neurons. When it is clearly better, the games go on with it.
 - From about 30 December: the numbers tuned again with the final network.
 - `build.ps1` now runs strong mode, too, while it collects the profile. Without that, a profile-guided build made strong mode slower. Not yet tried on Windows.
