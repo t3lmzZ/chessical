@@ -23,6 +23,8 @@
 //             differ in the games they learned from, another order of the same games changes next to nothing
 //   most=5000 positions with a score farther from 0 than this are left out
 //   checkfiles=n   only the games of the first n files are used to check (those held back from the other files are left out)
+//   even=0    1: positions count the less, the farther the network is off with that number of pieces (its error on the positions to check, before
+//             the training). With 20 pieces it is four times that of the opening, and without this the opening hardly counts. 0.5: half of the way
 //   average=1   0.4: from this part of the training on the rate stays as it is, and the network written is the average of all its states
 //             from there on
 //   out       writes <name>.flt (the numbers as trained, to go on from) and <name>.cbn (for the engine)
@@ -326,6 +328,7 @@ struct Barrier
     }
 };
 static Barrier g_barrier;
+static float g_weight[33]; static double g_errorBy[T][33], g_countBy[T][33];             // by the number of pieces
 
 static inline void expand(const Position& p, int i, float lambda, float k)
 {
@@ -584,8 +587,10 @@ int main(int argc, char** argv)
             float x = 0; for (int q = 0; q < G; q++) x += g_outBias[g_set[i][q]];
             for (int s = 0; s < T; s++) x += g_slice[s]->part[i];
             const float p = 1 / (1 + std::exp(-x)), d = p - g_target[i];
-            if (power == 2) { loss[t] += d * d; g_error[i] = learn ? 2 * d * p * (1 - p) / batch : 0; }
-            else { const double a = std::abs(d); loss[t] += std::pow(a, power); g_error[i] = learn ? (float)(power * std::pow(a, power - 1) * (d > 0 ? 1 : -1) * p * (1 - p) / batch) : 0; }
+            const int pieces = g_count[2 * i];
+            if (!learn) { g_errorBy[t][pieces] += d * d; g_countBy[t][pieces]++; }
+            if (power == 2) { loss[t] += d * d; g_error[i] = learn ? 2 * d * p * (1 - p) / batch * g_weight[pieces] : 0; }
+            else { const double a = std::abs(d); loss[t] += std::pow(a, power); g_error[i] = learn ? (float)(power * std::pow(a, power - 1) * (d > 0 ? 1 : -1) * p * (1 - p) / batch) * g_weight[pieces] : 0; }
         }
     };
     const i64 checks = (i64)std::min<size_t>(check.size(), 1 << 20) / SUB; double least = 1e9;
@@ -601,12 +606,22 @@ int main(int argc, char** argv)
     };
     const double average = o.num("average", 1); constexpr int EVERY = 20;       // (every 20th state is added)
     std::vector<double> biasSum(O, 0);
+    const double even = o.num("even", 0);
+    auto weigh = [&]()                              // the weights of the positions, on average over those to train on 1
+    {
+        double e[33] = {}, n[33] = {}, sum = 0, all = 0;
+        for (int k = 0; k <= 32; k++) for (int x = std::max(0, k - 1); x <= std::min(32, k + 1); x++) for (int t = 0; t < T; t++) { e[k] += g_errorBy[t][x]; n[k] += g_countBy[t][x]; }
+        for (int k = 0; k <= 32; k++) g_weight[k] = even > 0 && n[k] >= 100 ? (float)std::pow(0.01 / (e[k] / n[k]), even) : 1;
+        for (size_t i = 0; i < train.size(); i += 1 + train.size() / 200000) { sum += g_weight[std::popcount(train[i].occupied)]; all++; }
+        for (float& w : g_weight) w = (float)(w * all / sum);
+        if (even > 0) { std::printf("weights by the number of pieces:"); for (int k = 2; k <= 32; k += 3) std::printf(" %d: %.2f", k, g_weight[k]); std::printf("\n"); }
+    };
     auto worker = [&](int t)
     {
         Slice& s = *g_slice[t];
         std::vector<float> sum; int states = 0;
         checkNow(t, s);
-        if (t == 0) { double e = 0; for (auto& l : loss) { e += l; l = 0; } std::printf("  0.0 epochs  check %.6f\n", e / (double)std::max<i64>(1, checks * SUB)); std::fflush(stdout); }
+        if (t == 0) { double e = 0; for (auto& l : loss) { e += l; l = 0; } std::printf("  0.0 epochs  check %.6f\n", e / (double)std::max<i64>(1, checks * SUB)); weigh(); std::fflush(stdout); }
         g_barrier.wait();
         i64 k0 = 0; int epoch = 0;
         for (i64 b = 1; b <= batches; b++)
