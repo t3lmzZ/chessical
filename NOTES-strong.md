@@ -136,6 +136,23 @@ The tuning games are saved as training data (`arena ... -games`), but see above.
 
 For comparison: **4 threads against 1: +105 (+73 to +140)**, 160 games at 1 s + 10 ms on 4 cores.
 
+### Margins that depend on the number of pieces
+
+How far is the evaluation off? 24,000 quiet positions of games, scores of depths 4 to 8 against the evaluation, in one case of twenty at least this far below it:
+
+| Pieces | 32 | 30 | 28 | 26 | 24 | 14 to 22 | 4 to 12 |
+|---|---|---|---|---|---|---|---|
+| Centipawns | 42 | 53 | 66 | 77 | 88 | 97 to 112 | 80 to 98 |
+
+With all pieces on the board it is off half as much as later. All margins of the search were the same for every number of pieces. Now they are 115% of the tuned ones with 22 pieces or fewer and go down to 50% with 32 (`Searcher::width`). Matches at 3000 nodes and equal time, against the same engine without it:
+
+| Used for | Games | Elo |
+|---|---|---|
+| reverse futility, futility, razoring, quiescence | 8766 | +7 (+1 to +12) |
+| **also null move, ProbCut, singular extensions** | 8337 | **+12 (+6 to +18)** |
+
+What else tells how uncertain the evaluation is? With the pieces taken into account not much is left: weak squares at the own king make it 11 to 20% worse, a piece attacked by a cheaper one 24%, a loose piece 14%.
+
 **Endgames the network doesn't know** (`Searcher::endgame`): with bishop and knight against a bare king strong mode mated in 6 of 12 games within 50 moves (20,000 nodes per move, against itself), with two bishops in 8 of 12. Now the evaluation shows the way to the right corner: 24 of 24 and 12 of 12, also with 5,000 nodes. A rook pawn whose last square the bishop doesn't attack is a draw now when the king stands in front of it. In 76,000 training games such endings decided about 0.2%, so this isn't about Elo.
 
 **Judging moves instead of playing games** (`selfplay judge`): several sets of numbers choose a move in the same positions, and a search ten times as long tells what the moves are worth. In 25,000 positions half the nodes cost 0.0053 of the chance to win per move, 1.5 times the nodes gained 0.0023. But six sets moved at random (-108 Elo on average in games) lost only 0.0022, the first tuned set (about -35 Elo) 0.0032. So it doesn't measure playing strength well enough for tuning, and per second it is no more precise than games. Even identical numbers choose another move in 34% of the positions (3000 nodes, another key in the hash table).
