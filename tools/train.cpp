@@ -8,6 +8,8 @@
 //
 //   branch    0: only positions of the games; 2: not those a refuted branch leads to (see selfplay.cpp)
 //   hold=64   one of so many games is held back to check. 1: all of them - nothing is trained, only the errors of the present evaluation shown
+//   follow=0  0.6: the score of a position of a game is averaged with those of the moves after it (0.4 of its own, 0.6 of the average that
+//             starts one move later). That comes 14% closer to the scores of very long searches, for nothing
 //   dump=<file>  writes kind, score, result and present evaluation of every position held back, 16 bits each
 //   convert=<x.flt> out=<name>   only writes the network for the engine (<name>.cbn) once more, from the numbers as trained
 //   checkfiles=n   only the games of the first n files are used to check (those held back from the other files are left out)
@@ -126,7 +128,7 @@ static void readGames(const Options& o, std::vector<Position>& train, std::vecto
     const double givenK = o.num("k", 0) > 0 ? o.num("k", 0) : 163, givenLambda = o.num("lambda", 0.75);
     struct Errors { double sum[3] = {}; i64 n[3] = {}; };                                    // positions of games, after a branch, further on in it
     std::vector<Errors> present(threads);                         // the errors of the engine's present evaluation on the games held back
-    const u64 oneOf = (u64)std::max(1.0, o.num("hold", 64));
+    const u64 oneOf = (u64)std::max(1.0, o.num("hold", 64)); const double follow = o.num("follow", 0);
     auto read = [&](int t, bool write)
     {
         for (size_t block; (block = next.fetch_add(64)) < games.size();)
@@ -152,6 +154,18 @@ static void readGames(const Options& o, std::vector<Position>& train, std::vecto
                 };
                 std::mt19937_64 rng(teacher ? seed * 1000003 + (u64)g * 7919 : 0);      // (both times the same)
                 Board b; boardFromFen(STARTING_POS_FEN, b);
+                static thread_local std::vector<int> smooth; smooth.assign((size_t)count, 0);
+                if (follow > 0 && !hold && write)                 // the chances to win from here on: this score, the next one, ... , each counting less
+                {
+                    double v = -1;                                // (white's)
+                    for (int i = count - 1; i >= random; i--)
+                    {
+                        const int s = std::clamp((int)(int16_t)u16(p + 10 + 4 * (size_t)i), -3000, 3000), side = i & 1 ? -1 : 1;
+                        const double w = 1 / (1 + std::exp(-side * s / givenK));
+                        v = v < 0 ? w : (1 - follow) * w + follow * v;
+                        smooth[(size_t)i] = side * (int)std::lround(std::clamp(givenK * std::log(v / (1 - v)), -3000.0, 3000.0));
+                    }
+                }
                 int branch = 0;
                 for (int i = 0; i < count; i++)
                 {
@@ -178,7 +192,7 @@ static void readGames(const Options& o, std::vector<Position>& train, std::vecto
                     }
                     if (teacher == 0 || games_)
                     {
-                        if (i >= random && std::abs(score) < 5000 && m.isQuiet() && !(m.flags >= P::KnightPromotion && m.flags < P::CastleShort) && !b.isChecked(b.SideToMove)) put(b, score, result, 0);
+                        if (i >= random && std::abs(score) < 5000 && m.isQuiet() && !(m.flags >= P::KnightPromotion && m.flags < P::CastleShort) && !b.isChecked(b.SideToMove)) put(b, follow > 0 && !hold ? smooth[(size_t)i] : score, result, 0);
                         Board side;
                         for (bool known = false; branch < branches; branch++)
                         {

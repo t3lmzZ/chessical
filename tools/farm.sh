@@ -11,12 +11,11 @@ part=${FARM_SECONDS:-240}; every=${FARM_PUSH:-900}; games=${FARM_GAMES:-$(nproc)
 mkdir -p "$work/src/tools" tuning; round=none; pushed=0
 retry() { for wait in 2 4 8 16 0; do "$@" && return 0; [ $wait = 0 ] || sleep $wait; done; echo "failed: $*"; return 1; }
 renew() {   # a new round: the engine as it is now, the numbers, and the changes the master hasn't seen
-  git show "FETCH_HEAD:chessical.cpp" > "$work/new.cpp"; git show "FETCH_HEAD:tools/arena.cpp" > "$work/arena.cpp"
-  if ! cmp -s "$work/new.cpp" "$work/src/chessical.cpp" || ! cmp -s "$work/arena.cpp" "$work/src/tools/arena.cpp"; then
-    cp "$work/new.cpp" "$work/src/chessical.cpp"; cp "$work/arena.cpp" "$work/src/tools/arena.cpp"
+  git show "FETCH_HEAD:chessical.cpp" > "$work/new.cpp"; git show "FETCH_HEAD:tools/selfplay.cpp" > "$work/selfplay.cpp"
+  if ! cmp -s "$work/new.cpp" "$work/src/chessical.cpp" || ! cmp -s "$work/selfplay.cpp" "$work/src/tools/selfplay.cpp"; then
+    cp "$work/new.cpp" "$work/src/chessical.cpp"; cp "$work/selfplay.cpp" "$work/src/tools/selfplay.cpp"
     c="g++"; command -v clang++ > /dev/null && c="clang++ -march=x86-64-v3"
-    $c -std=c++20 -O3 -DNDEBUG -DCHESSICAL_DEV -DCHESSICAL_TUNE -pthread "$work/src/chessical.cpp" -o "$work/engine" || exit 1
-    $c -std=c++20 -O2 -DNDEBUG -DCHESSICAL_DEV -pthread "$work/src/tools/arena.cpp" -o "$work/arena" || exit 1
+    $c -std=c++20 -O3 -DNDEBUG -DCHESSICAL_DEV -DCHESSICAL_TUNE -pthread "$work/src/tools/selfplay.cpp" -o "$work/selfplay" || exit 1
   fi
   if [ $round = none ]; then git show "FETCH_HEAD:tuning/master.txt" > "$work/now.txt"
   else
@@ -31,8 +30,8 @@ renew() {   # a new round: the engine as it is now, the numbers, and the changes
 while [ "$(date +%s)" -lt $end ]; do
   if retry git fetch -q origin "$MASTER"; then r=$(git show FETCH_HEAD:tuning/round 2> /dev/null); [ -n "$r" ] && [ "$r" != "$round" ] && renew "$r"; fi
   [ $round = none ] && { sleep 60; continue; }
-  . "$work/settings"      # ITERATIONS, TC, INC, RATE
-  "$work/arena" spsa "$work/engine" "$work/now.txt" "$ITERATIONS" "$part" $RANDOM "$TC" "$INC" "$games" "$RATE" 2>> "$work/errors.log" | sed "s/^/$(date -u +%H:%M) /"
+  . "$work/settings"      # ITERATIONS, NODES, RATE
+  "$work/selfplay" tune "$work/now.txt" "$ITERATIONS" "$RATE" /dev/null "$games" "$NODES" "$part" $RANDOM 64 0 2>> "$work/errors.log" | tail -1 | sed "s/^/$(date -u +%H:%M) /"
   if [ $(($(date +%s) - pushed)) -ge "$every" ]; then
     { cat "$work/now.txt"; echo "# round $round"; } > "tuning/$name.txt"
     git add "tuning/$name.txt" && git commit -q -m "Tuning: state of $name in round $round" ${FARM_TRAILER:+-m "$FARM_TRAILER"} && retry git push -q origin HEAD && pushed=$(date +%s)

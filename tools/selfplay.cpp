@@ -16,8 +16,10 @@
 // Built with -DCHESSICAL_TUNE, the environment variable CHESSICAL_NUMBERS names a file with lines "s_<Name> <value> ..." for the search.
 // 'tune' (-DCHESSICAL_TUNE) tunes the numbers of the search with the very same games: two players with slightly different numbers play
 // every opening twice with colors reversed. The file and the method are those of "arena spsa"; a run can be stopped and continued.
-// A search then ends by the time this thread has worked, not by its nodes (a node counts NODE_TIME): some numbers make nodes cheaper or
-// dearer, and what is tuned at equal nodes is no better on a clock.
+// Some numbers make nodes cheaper or dearer. So a search then ends by a mixture of its nodes and the time this thread has worked (NODE_TIME
+// for a node): what counts is nodes ^ 0.6 * time ^ 0.4. Tuned at equal nodes alone, a node got 10% dearer. The time alone would favor
+// speed too much: in longer games better decisions count for more than here and speed for less. The environment variable
+// CHESSICAL_TIME_SHARE sets another share than 0.4 (0: nodes, 1: time).
 // 'match' (-DCHESSICAL_TUNE): two sets of numbers play each other in the same way, without branches; '-' for a set: the engine's own.
 // Ten minutes give about 18,000 games with 2000 nodes per move, enough to see 5 Elo.
 // 'expand' adds branches to games that were played before. Its output has the same games, without the scores of the game itself.
@@ -152,7 +154,8 @@ static i64 threadTime()
     timespec t; clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t); return (i64)t.tv_sec * 1000000000 + t.tv_nsec;
 #endif
 }
-static bool g_byTime = false;
+static double g_timeShare = 0;
+static i64 used(i64 nodes, i64 start) { return g_timeShare == 0 ? nodes : (i64)std::exp((1 - g_timeShare) * std::log((double)nodes) + g_timeShare * std::log(std::max(1.0, (double)(threadTime() - start) / NODE_TIME))); }
 
 struct Player
 {
@@ -170,9 +173,9 @@ struct Player
         s.reset(b, history, false, nodes * 6);
         s.makeSelective(half);
         const bool inCheck = b.isChecked(b.SideToMove);
-        const i64 start = g_byTime ? threadTime() : 0;
+        const i64 start = g_timeShare > 0 ? threadTime() : 0;
         do { s.searchDeeper(); best = s.bestMove(); }
-        while (s.complete() && s.depth < 40 && (g_byTime ? (threadTime() - start) / NODE_TIME : s.nodes) < (everywhere ? nodes : inCheck || noisy(best) ? nodes / 4 : (i64)(nodes * Engine::worth(s.score))));
+        while (s.complete() && s.depth < 40 && used(s.nodes, start) < (everywhere ? nodes : inCheck || noisy(best) ? nodes / 4 : (i64)(nodes * Engine::worth(s.score))));
         g_nodes += s.nodes; g_depth += s.depth; g_searches++;
         return b.SideToMove * s.score;
     }
@@ -424,12 +427,12 @@ int main(int argc, char** argv)
     {
         if (!readNumbers(tuneFile.c_str(), &tuner.numbers, &tuner.k)) return 1;
         tuner.file = tuneFile; tuner.iterations = (int)iterations; tuner.speed = rate; tuner.rng.seed(seed * 77 + (u64)tuner.k); tuning = &tuner;
-        g_byTime = true;
     }
+    if (tuning || !sides[0].empty()) g_timeShare = std::getenv("CHESSICAL_TIME_SHARE") ? std::atof(std::getenv("CHESSICAL_TIME_SHARE")) : 0.4;
     const Numbers own = g_numbers;
     for (int i = 0; i < 2 && !sides[0].empty(); i++)
     {
-        g_numbers = own; g_byTime = true;
+        g_numbers = own;
         if (sides[i] != "-" && !readNumbers(sides[i].c_str(), nullptr, nullptr)) return 1;
         playing[i] = g_numbers;
     }
