@@ -32,6 +32,10 @@
 // 'deepen' searches positions of the games that train holds back (one game of 64) and their branches again with more nodes: a
 // yardstick for networks. The other positions get no score.
 //
+// The environment variable CHESSICAL_TREE says how many % of the branches are not random moves but positions
+// that the search of the game's position has judged itself: any of them, as likely as any other. The way there is written as a branch and
+// what follows it, without scores (the first with + 32768, like all that can't be used).
+//
 // A game in the file: u16 number of moves, u8 result (0 black wins, 1 draw, 2 white wins), u8 number of random moves at the
 // start, u16 number of branches, u16 0; then for every move u16 move (from, to << 6, special << 12, see TT::move16) and i16 score
 // (side to move; 32767 for the random moves, which were not searched); then for every branch u16 n, u16 move, i16 score: the
@@ -41,6 +45,7 @@
 // Games are appended whole: a run can be stopped at any time and continued with another seed.
 #define main chessical_main
 #define CHESSICAL_LEVEL 1
+#define CHESSICAL_SAMPLE
 #ifdef CHESSICAL_TUNE
 #define CHESSICAL_TUNE_PER_THREAD
 #endif
@@ -161,7 +166,7 @@ static i64 threadTime()
     timespec t; clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t); return (i64)t.tv_sec * 1000000000 + t.tv_nsec;
 #endif
 }
-static double g_timeShare = 0;
+static double g_timeShare = 0; static int g_tree = 0;
 static i64 used(i64 nodes, i64 start) { return g_timeShare == 0 ? nodes : (i64)std::exp((1 - g_timeShare) * std::log((double)nodes) + g_timeShare * std::log(std::max(1.0, (double)(threadTime() - start) / NODE_TIME))); }
 
 struct Player
@@ -179,6 +184,7 @@ struct Player
         Searcher& s = *searcher;
         s.reset(b, history, false, nodes * 6);
         s.makeSelective(half);
+        s.sample.judged = 0; s.sample.ply = 0;
         const bool inCheck = b.isChecked(b.SideToMove);
         const i64 start = g_timeShare > 0 ? threadTime() : 0;
         do { s.searchDeeper(); best = s.bestMove(); }
@@ -194,26 +200,36 @@ struct Player
         {
             const Move other = list[rng() % n];
             if (other == played) continue;
-            Board x; x.play(b, other);
-            if (x.isChecked(x.SideToMove)) continue;                          // (the network never judges a position in check)
-            Move answer[256]; MoveGen g{ answer, 0 }; g.collectAll(x);
-            bool any = false; Board y;
-            for (int i = 0; i < g.next && !any; i++) any = y.play(x, answer[i]);
-            if (!any) continue;
-            none.clear(); none.add(x.ZobristHash);
-            Move best; const int v = search(x, none, 0, nodes, best);
-            branches.push_back({ (uint16_t)ply, (uint16_t)(TT::move16(other) | (noisy(best) ? 0x8000 : 0)), (int16_t)v });
-            if (!noisy(best)) continue;
-            const std::vector<Move> line = searcher->principalVariation();    // on to the first position whose best move is quiet
-            int score = v;
-            for (size_t i = 0; i + 1 < line.size() && i < 5; i++)
-            {
-                if (!y.play(x, line[i])) break;
-                x = y; score = -score;
-                const bool useful = !noisy(line[i + 1]) && !x.isChecked(x.SideToMove);
-                branches.push_back({ 0xFFFF, (uint16_t)(TT::move16(line[i]) | (useful ? 0 : 0x8000)), (int16_t)score });
-                if (useful) break;
-            }
+            follow(b, &other, 1, ply, nodes);
+        }
+    }
+    //the position after these moves is searched
+    void follow(const Board& b, const Move* moves, int count, int ply, i64 nodes)
+    {
+        Board x = b, y; const size_t before = branches.size();
+        for (int i = 0; i < count; i++)
+        {
+            if (!y.play(x, moves[i])) { branches.resize(before); return; }
+            x = y;
+            branches.push_back({ (uint16_t)(i ? 0xFFFF : ply), (uint16_t)(TT::move16(moves[i]) | 0x8000), 0 });
+        }
+        Move answer[256]; MoveGen g{ answer, 0 }; g.collectAll(x);
+        bool any = false;
+        for (int i = 0; i < g.next && !any; i++) any = y.play(x, answer[i]);
+        if (!any || x.isChecked(x.SideToMove)) { branches.resize(before); return; }           // (the network never judges a position in check)
+        none.clear(); none.add(x.ZobristHash);
+        Move best; const int v = search(x, none, 0, nodes, best);
+        branches.back().score = (int16_t)v;
+        if (!noisy(best)) { branches.back().move &= 0x7FFF; return; }
+        const std::vector<Move> line = searcher->principalVariation();    // on to the first position whose best move is quiet
+        int score = v;
+        for (size_t i = 0; i + 1 < line.size() && i < 5; i++)
+        {
+            if (!y.play(x, line[i])) break;
+            x = y; score = -score;
+            const bool useful = !noisy(line[i + 1]) && !x.isChecked(x.SideToMove);
+            branches.push_back({ 0xFFFF, (uint16_t)(TT::move16(line[i]) | (useful ? 0 : 0x8000)), (int16_t)score });
+            if (useful) break;
         }
     }
 };
@@ -275,7 +291,12 @@ static int playGame(Player& white, Player& black, const std::vector<Move>& openi
             Player& other = two && (rng() & 1) ? q : p;                          // (one of the two, so that neither profits)
             const size_t before = other.branches.size();
             if (&other != &p) use(other.numbers);
-            other.branch(other.board, list, n, m, ply, o.branching, o.branchNodes);
+            if (g_tree > 0 && (int)(rng() % 100) < g_tree)
+            {
+                const Searcher::Sample sample = p.searcher->sample;                  // (the next search has its own)
+                if (sample.ply > 0 && (int)(rng() % 100) < o.branching) other.follow(other.board, sample.path, sample.ply, ply, o.branchNodes);
+            }
+            else other.branch(other.board, list, n, m, ply, o.branching, o.branchNodes);
             branches.insert(branches.end(), other.branches.begin() + (std::ptrdiff_t)before, other.branches.end());
         }
         game.push_back({ (uint16_t)TT::move16(m), (int16_t)score });
@@ -290,7 +311,7 @@ static int playGame(Player& white, Player& black, const std::vector<Move>& openi
     out.insert(out.end(), head, head + 8);
     out.insert(out.end(), (const u8*)game.data(), (const u8*)(game.data() + game.size()));
     out.insert(out.end(), (const u8*)branches.data(), (const u8*)(branches.data() + branches.size()));
-    g_games++; g_positions += count - random; g_branches += more; g_results[result]++;
+    g_games++; g_positions += count - random; for (const Branch& x : branches) g_branches += !(x.move & 0x8000); g_results[result]++;
     return result;
 }
 
@@ -554,6 +575,7 @@ int main(int argc, char** argv)
     const int threads = std::stoi(a[1]); const i64 nodes = std::stoll(a[2]); const u64 seed = std::stoull(a[4]);
     std::vector<std::pair<i64, int>> mix;
     if (a[2].find(':') != std::string::npos) { std::stringstream parts(a[2]); std::string part; while (std::getline(parts, part, ',')) { const size_t c = part.find(':'); if (c == std::string::npos) { std::printf("nodes: %s?\n", a[2].c_str()); return 1; } mix.push_back({ std::stoll(part.substr(0, c)), std::stoi(part.substr(c + 1)) }); } }
+    if (const char* tree = std::getenv("CHESSICAL_TREE")) g_tree = std::atoi(tree);
     initBitboards(); initZobrist();
     bool network = Ev::readNetwork(CHESSICAL_NETWORK); const char* strongFile = nullptr;
 #ifdef CHESSICAL_NETFILE

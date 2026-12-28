@@ -3680,6 +3680,20 @@ private:
     std::unique_ptr<Board::BigCache> bigCache;
     bool selective = false;
 
+#ifdef CHESSICAL_SAMPLE
+public:                             // tools/selfplay.cpp: the moves to one of the positions this search has judged, each as likely as any other
+    struct Sample { u64 judged = 0, random = 0x9E3779B97F4A7C15ULL; int ply = 0; Move path[MAX_PLY + 2]; } sample;
+private:
+    void take(int ply)
+    {
+        u64& r = sample.random; r ^= r << 13; r ^= r >> 7; r ^= r << 17;
+        if (r % ++sample.judged) return;
+        for (int i = 1; i <= ply; i++) if (positions[i].Last.isNull()) { sample.judged--; return; }        // (no game gets there: after a null move)
+        for (int i = 1; i <= ply; i++) sample.path[i - 1] = positions[i].Last;
+        sample.ply = ply;
+    }
+#endif
+
     //the evaluation of strong mode, before anything learned is added: by its own network if there is one
     __attribute__((noinline)) void computeBig(int ply)
     {
@@ -3694,6 +3708,9 @@ private:
         const int value = positions[ply].bigScore(lastReach);
         lastReachOf = positions[ply].ZobristHash;
         CHESSICAL_SELFCHECK(Check::strongEvaluation(positions[ply], value);)
+#ifdef CHESSICAL_SAMPLE
+        if (ply > 0) take(ply);
+#endif
         return std::popcount(positions[ply].White | positions[ply].Black) <= 6 ? endgame(positions[ply], value) : value;
     }
     //What the network doesn't know about the last pieces: how a bare king is mated (it has to be driven to the edge, by bishop and
