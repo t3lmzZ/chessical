@@ -155,6 +155,17 @@ With all pieces on the board it is off half as much as later. All margins of the
 
 Reductions that depend on the number of pieces (half a ply more with 32 pieces and less with 8, against the opposite): +3 (-3 to +8), 8894 games. Not used, but it can be tuned (`LmrPieces`).
 
+### Reverse futility pruning by its signs
+
+A cut by the evaluation alone ("far above beta, it will hold") is wrong how often? For 1.9 million nodes near or above beta the search went on without the cut (`d` 1 to 9). Two findings:
+
+- **At the same distance from beta it is wrong equally often at every depth**: 60 to 100 centipawns above 2 to 3%, 100 to 150 1.0 to 1.7%, 150 to 250 0.5 to 0.8%, at depth 1 as at depth 9.
+- Other signs say far more than the depth or the number of pieces. In factors on the margin: the move that led here was one of many late ones (x0.78 for every e-fold of its number), has a good history (x1.17 per 8000), the node is expected to cut (x0.84), the table says "at most" (**x2.1**).
+
+A margin with these signs (`RfpSigns`) saves 5% more nodes at depth 1, 33% at depth 4 and 69% at depth 5 with the same number of wrong cuts. In matches (3000 nodes, equal time) +4 (-3 to +10) up to depth 5 as before, **+7 (+1 to +13) up to depth 8**, which is used now.
+
+The same study for late move reductions (1.8 million moves, every reduction from 0 to 7 plies searched): a formula with all signs would miss 7% fewer good moves for the same work, or do the same with 2% less. Not worth it: those numbers are tuned well already.
+
 What else tells how uncertain the evaluation is? With the pieces taken into account not much is left: weak squares at the own king make it 11 to 20% worse, a piece attacked by a cheaper one 24%, a loose piece 14%.
 
 **Endgames the network doesn't know** (`Searcher::endgame`): with bishop and knight against a bare king strong mode mated in 6 of 12 games within 50 moves (20,000 nodes per move, against itself), with two bishops in 8 of 12. Now the evaluation shows the way to the right corner: 24 of 24 and 12 of 12, also with 5,000 nodes. A rook pawn whose last square the bishop doesn't attack is a draw now when the king stands in front of it. In 76,000 training games such endings decided about 0.2%, so this isn't about Elo.

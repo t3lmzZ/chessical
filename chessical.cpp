@@ -366,7 +366,7 @@ namespace Tune
     CHESSICAL_TUNABLE TimeStable = 60;      // ... and when the last four iterations had the same best move
     // the selective search (Searcher::strong). These do change scores: that search isn't exact
 #define CHESSICAL_STRONG_TUNABLES(X) \
-    X(RfpDepth, 5) X(Rfp, 55) X(RfpPv, 1) X(RfpWorse, 9) X(RfpMove, 1) X(Razor, 109) X(RazorBase, 199) X(IirDepth, 4) \
+    X(RfpDepth, 8) X(Rfp, 55) X(RfpPv, 1) X(RfpWorse, 9) X(RfpMove, 1) X(Razor, 109) X(RazorBase, 199) X(IirDepth, 4) \
     X(NullBase, 4) X(NullDiv, 183) X(NullMargin, 137) X(NullCut, 1) X(ProbCut, 203) X(ProbDepth, 7) \
     X(LmrBase, 118) X(LmrDiv, 208) X(LmrCapture, 63) X(LmrPv, 12) X(LmrImprove, 18) X(LmrTTCap, 14) X(LmrCheck, 10) X(LmrCutoffs, 10) \
     X(LmrKiller, 31) X(LmrCorr, 3) X(CutNode, 26) X(HistDiv, 11643) X(HistDiv2, 7284) X(Deeper, 19) \
@@ -392,6 +392,7 @@ namespace Tune
     X(RfpThreat2, 0) X(NullThreat2, 0) X(LmpThreat, 0) X(FutThreat, 0) X(LmrThreat, 0) X(QThreat, 0) X(QThreat2, 0) \
     X(RfpAttack, 0) X(RfpPieces, 0) X(FutAttack, 0) X(LmrAttack, 0) X(OrderAttack, 0) \
     X(WideFew, 115) X(WideMany, 50) X(WideWhere, 4095) X(LmrPieces, 0) X(LmpPieces, 0) X(NullPieces, 0) X(RfpMore, 100) X(FutMore, 100) X(WideEval, 0) X(OrderEval, 0) X(OrderEvalDepth, 8) \
+    X(RfpSigns, 1) X(RfpPly, 78) X(RfpLess, 45) X(RfpNumber, 16) X(RfpCame, 10) X(RfpCut, 11) X(RfpUpper, 48) X(RfpImprove, 5) X(RfpNull, 0) \
     X(TimeDiv, 23) X(TimeInc, 81) X(TimeSoft, 79) X(TimeMost, 385) X(TimeEarly, 83) X(TimeStable, 170) X(TimeStep, 17) X(TimeNodes, 178) X(TimeShare, 120) X(TimeFall, 20) X(TimeFallNow, 7)
 #define X(name, value) CHESSICAL_TUNABLE S_##name = value;
     CHESSICAL_STRONG_TUNABLES(X)
@@ -3846,6 +3847,15 @@ private:
     //'d' plies count as this many for a margin: from the fifth on only 'more' % of one
     static inline int plies100(int d, int more) { return more == 100 || d <= 4 ? 100 * d : 400 + (d - 4) * more; }
 
+    //1024 * e ^ (x / 64), and 16 * ln n
+    struct Curves
+    {
+        int e[256], ln[64];
+        Curves() { for (int i = 0; i < 256; i++) e[i] = (int)std::lround(1024 * std::exp((i - 128) / 64.0)); for (int n = 0; n < 64; n++) ln[n] = n ? (int)std::lround(16 * std::log(n)) : 0; }
+    };
+    static inline const Curves curves;
+    static inline int exp1024(int x) { return curves.e[std::clamp(x, -128, 127) + 128]; }
+
     //Static exchange evaluation: does the move win at least 'threshold' if both sides keep capturing on its square with
     //their least valuable piece?
     static bool seeAtLeast(const Board& b, const Move& m, int threshold)
@@ -4280,7 +4290,16 @@ private:
             //far above beta already: it will hold (if pieces hang, the evaluation doesn't know it)
             if (d <= Tune::S_RfpDepth && !(Tune::S_RfpPv && here.ttPv) && !Ev::isCheckmate(beta) && eval < Ev::MaxEval && eval >= beta && (bm.isNull() || ttCapture || !Tune::S_RfpMove))
             {
-                const int left = eval - (Tune::S_Rfp - (cutNode && !hit ? Tune::S_RfpNoHit : 0)) * plies100(d - improving, Tune::S_RfpMore) * width(current, 1, eval) / 10000 + (worsening ? Tune::S_RfpWorse : 0) -
+                int left;
+                if (Tune::S_RfpSigns)
+                {
+                    //How often is such a cut wrong? That doesn't depend on the depth, but on how the search got here: rarely after one of many late moves, more
+                    //often after the first one or one with a good history, twice as often when the table says that the score is at most ... (1.5 million samples)
+                    const int came = previous.isNull() ? Tune::S_RfpNull : Tune::S_RfpCame * std::clamp(here.cameHistory, -16000, 24000) / 8000 - Tune::S_RfpNumber * curves.ln[std::min(S.ply[ply - 1].number, 63)] / 16;
+                    const int margin = ((Tune::S_RfpPly * d - Tune::S_RfpLess) * exp1024(came - (cutNode ? Tune::S_RfpCut : 0) + (hit && tt.type == TT::LessOrEqual ? Tune::S_RfpUpper : 0) - (improving ? Tune::S_RfpImprove : 0)) / 1024 - 20) * width(current, 1, eval) / 100;
+                    left = eval - std::max(0, margin + std::abs(correction) * Tune::S_RfpCorr / 16) - beta;
+                }
+                else left = eval - (Tune::S_Rfp - (cutNode && !hit ? Tune::S_RfpNoHit : 0)) * plies100(d - improving, Tune::S_RfpMore) * width(current, 1, eval) / 10000 + (worsening ? Tune::S_RfpWorse : 0) -
                     (Tune::S_RfpHistory && !previous.isNull() && previous.isQuiet() ? here.cameHistory * Tune::S_RfpHistory / 16384 : 0) - std::abs(correction) * Tune::S_RfpCorr / 16 - beta;
                 if ((left >= 0 || (Tune::S_RfpAttack && left + Tune::S_RfpAttack >= 0 && current.attacksBetter(current.SideToMove == WHITE))) && (!Tune::S_RfpPieces || pieces) && ((!Tune::S_RfpThreat && !Tune::S_RfpThreat2) || left >= Tune::S_RfpThreat + 4 * Tune::S_RfpThreat2 || left >= margin(Tune::S_RfpThreat, Tune::S_RfpThreat2))) return beta + (eval - beta) * Tune::S_BlendRfp / 100;
             }
@@ -4343,7 +4362,7 @@ private:
                 if (!seeAtLeast(current, m, std::max(1, high - here.eval))) continue;
                 if (!positions[ply + 1].playSearch(current, m, Board::needsTest(m, testMask), true)) continue;
                 positions[ply + 1].Safe = Board::givesNoCheck(m, ci);
-                strongPlayed(ply, m);
+                strongPlayed(ply, m); here.number = 1; S.ply[ply + 1].cameHistory = captureHistory(m, ply);
                 int s = -strongQuiet(ply + 1, -high, -high + 1, g);
                 if (s >= high && !searchStopped() && d > Tune::S_ProbLess) s = -strong(ply + 1, d - Tune::S_ProbLess, -high, -high + 1, !cutNode, g);
                 if (searchStopped()) return 0;
