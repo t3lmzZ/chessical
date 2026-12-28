@@ -9,6 +9,13 @@
 //  leaves) - the built-in "verify" command proves it against an independent reference. Only the best move may differ,
 //  and only among moves with exactly that score.
 //
+//  A SECOND SEARCH, FOR PLAYING: with the UCI option "Search" = Strong the engine guesses which moves can't matter and searches them
+//  less deeply or not at all (Searcher::strong). Its scores are estimates then, but it looks far deeper in the same time. It
+//  has a network of its own, larger and without a limit (namespace Big), whose output weights depend on which pieces attack
+//  which (Board::outputRows). Everything below is about the exact search, the default. The numbers of the selective search were
+//  tuned by letting slightly different versions play each other (tools/selfplay.cpp), its network learned only from games
+//  Chessical played against itself. Measurements are in NOTES-strong.md.
+//
 //  Where the speed comes from. Every item only changes HOW the same minimax value is found, never the value:
 //   - alpha-beta + PVS with an EXACT transposition table: a stored bound only decides a node searched to exactly
 //     the same remaining depth under the same game history (TT namespace)
@@ -110,8 +117,8 @@
 //  Override for testing:  chessical.exe --arch=x86-64-v2    or environment variable CHESSICAL_ARCH=x86-64-v2
 //  (an override the CPU cannot run is refused and the auto-detected build is used instead)
 //
-//  UCI options: Hash (MB), Threads, Move Overhead (ms, default 10), Clear Hash.  Extra commands:
-//    bench [depth] [all]   searches 5 positions (all: the 44 positions of the verify suite), prints nodes and time
+//  UCI options: Hash (MB), Threads, Move Overhead (ms, default 10), Clear Hash, Search (Exact or Strong).  Extra commands:
+//    bench [depth] [all]   searches 5 positions (all: the 44 positions of the verify suite) with the search chosen, prints nodes and time
 //    perft N
 //    wait                  blocks until the running search has finished (for scripts)
 //    verify [depth] [minimaxDepth] [keepHash] [first] [count]      default: verify 6 3 0
