@@ -11,7 +11,8 @@
 //   teacher   instead of the scores of the games: imitate the present evaluation on positions after 0 to 3 random moves. Such
 //             positions cost next to nothing, and a network that starts from there needs far fewer games
 //   games=1   with teacher: the scores of the games, too. The imitation then keeps the network from learning few games by heart
-//   areas=0   only the rows shared by all king areas learn (for little data)
+//   areas=1   how fast the areas' own part of the rows learns, as a share of the rate; 0: only the rows shared by all king
+//             areas learn (for little data)
 //             <name>.best.cbn and .flt are the state with the smallest error on the games held back
 //   lambda    how much the score counts, the rest is the result of the game
 //   k         centipawns per logistic unit; 0: the value that predicts the results of these games best
@@ -304,9 +305,10 @@ TRAIN_INLINE Vf adam(Vf w, Vf g, float* m, float* v, const Step& s)
 }
 TRAIN_INLINE Vf limited(Vf w) { const Vf a = all(LIMIT); w = w < a ? w : a; return w > -a ? w : -a; }
 
-static bool g_ownAreas = true;
+static float g_ownAreas = 1;
 static void update(Slice& s, const Step& step)
 {
+    const Step areaStep{ step.rate * g_ownAreas, step.keep };
     for (int f = 0; f < 768; f++)
         for (int j = 0; j < COLS; j += LANES)
         {
@@ -316,7 +318,7 @@ static void update(Slice& s, const Step& step)
             store(s.shared[f] + j, w);
             for (int a = 0; a < A; a++)
             {
-                const Vf total = limited(w + (g_ownAreas ? adam(load(s.own[a][f] + j), g[a], s.ownM[a][f] + j, s.ownV[a][f] + j, step) : load(s.own[a][f] + j)));
+                const Vf total = limited(w + (g_ownAreas > 0 ? adam(load(s.own[a][f] + j), g[a], s.ownM[a][f] + j, s.ownV[a][f] + j, areaStep) : load(s.own[a][f] + j)));
                 store(s.own[a][f] + j, total - w); store(s.rows[a][f] + j, total);
             }
         }
@@ -393,7 +395,7 @@ int main(int argc, char** argv)
     const int batch = std::max(1, (int)o.num("batch", 16384) / SUB) * SUB, subs = batch / SUB;
     const double epochs = o.num("epochs", 10), lr = o.num("lr", 0.001), lrend = o.num("lrend", 0.01), decay = o.num("decay", 0.01), power = o.num("power", 2);
     const float lambda = (float)o.num("lambda", 0.75), kf = (float)k;
-    g_ownAreas = o.num("areas", 1) != 0;
+    g_ownAreas = (float)o.num("areas", 1);
     const i64 batches = std::max<i64>(1, (i64)(epochs * train.size() / batch)), n = (i64)train.size();
     std::vector<std::pair<i64, i64>> orders;                        // every epoch visits the positions in another order: position i * a + b
     for (int e = 0; e <= (int)epochs + 1; e++) { i64 a = (i64)(n * (0.3 + 0.4 * (rng() % 1000003) / 1000003.0)) | 1; while (std::gcd(a, n) != 1) a += 2; orders.push_back({ a % n, (i64)(rng() % (u64)n) }); }
