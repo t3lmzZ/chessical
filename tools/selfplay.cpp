@@ -8,6 +8,7 @@
 //   selfplay judge <games> <threads> <nodes per move> <nodes to judge a move> <games to use> <seed> <hash MB> <side 0> <side 1> ...
 //   selfplay expand <games> <output file> <threads> <nodes per branch> <branches in %> <seed> [hash MB]
 //   selfplay deepen <games> <output file> <threads> <nodes per position> <positions in %> <seed> [hash MB]
+//   selfplay rescore <games> <output file> <threads> <nodes per position> <games in %> <seed> [hash MB]
 //
 // Every game starts from the normal starting position with 7 to 10 random moves. For some of its positions ("branches") a
 // random move is tried too and the position after it is searched: the search meets many positions no game would reach, and
@@ -31,15 +32,20 @@
 // 'expand' adds branches to games that were played before. Its output has the same games, without the scores of the game itself.
 // 'deepen' searches positions of the games that train holds back (one game of 64) and their branches again with more nodes: a
 // yardstick for networks. The other positions get no score.
+// 'rescore' searches the positions of all other games and their branches again, as in a game of its own: old games with the judgement of
+// the present engine.
 //
 // The environment variable CHESSICAL_TREE says how many % of the branches are not random moves but positions
 // that the search of the game's position has judged itself: any of them, as likely as any other. The way there is written as a branch and
 // what follows it, without scores (the first with + 32768, like all that can't be used). With expand: only for the games train holds back,
 // as a yardstick for what the search really asks the network.
 //
+// The environment variable CHESSICAL_LOOSE=100: the moves of the game are chosen by another search with only 100 nodes, the scores come from the
+// usual one. Such games get into more kinds of positions, like the search itself.
+//
 // A game in the file: u16 number of moves, u8 result (0 black wins, 1 draw, 2 white wins), u8 number of random moves at the
 // start, u16 number of branches, u16 0; then for every move u16 move (from, to << 6, special << 12, see TT::move16) and i16 score
-// (side to move; 32767 for the random moves, which were not searched); then for every branch u16 n, u16 move, i16 score: the
+// (side to move; 32767 for the random moves, which were not searched; from 'rescore' also + 16000 when the best move is a capture or promotion); then for every branch u16 n, u16 move, i16 score: the
 // position after n moves of the game and that move (+ 32768 if the best answer is a capture or promotion), its score for the side
 // to move there. n = 65535: the position after the branch before it and one more move. That is how a branch goes on whose best answer
 // is a capture: the search has judged the position after it, too, and that is what a refuted move leads to in a search.
@@ -167,7 +173,7 @@ static i64 threadTime()
     timespec t; clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t); return (i64)t.tv_sec * 1000000000 + t.tv_nsec;
 #endif
 }
-static double g_timeShare = 0; static int g_tree = 0;
+static double g_timeShare = 0; static int g_tree = 0; static i64 g_loose = 0;
 static i64 used(i64 nodes, i64 start) { return g_timeShare == 0 ? nodes : (i64)std::exp((1 - g_timeShare) * std::log((double)nodes) + g_timeShare * std::log(std::max(1.0, (double)(threadTime() - start) / NODE_TIME))); }
 
 struct Player
@@ -284,10 +290,21 @@ static int playGame(Player& white, Player& black, const std::vector<Move>& openi
             if (two) use(p.numbers);
             score = p.search(b, p.seen, half, o.nodes, m);
             if (m.isNull()) m = list[0];
-            if (ply == random && !anyOpening && std::abs(score) > (two ? 150 : 350)) return -1;      // (tuning: a decided opening tells nothing)
-            const int whites = b.SideToMove * score;
+            const Move strong = m; const int found = score;
+            if (g_loose > 0 && !two)
+            {
+                const Searcher::Sample keep = p.searcher->sample;
+                Board y = b; y.ZobristHash ^= 0x9D39247E33776D41ULL;                 // (a key of its own: it doesn't see the results of the long search)
+                p.none.clear(); p.none.add(y.ZobristHash);
+                Move w; p.search(y, p.none, half, g_loose, w, true);
+                p.searcher->sample = keep;
+                if (!w.isNull()) m = w;
+                if (Player::noisy(strong)) score += 16000;                           // (as with rescore)
+            }
+            if (ply == random && !anyOpening && std::abs(found) > (two ? 150 : 350)) return -1;      // (tuning: a decided opening tells nothing)
+            const int whites = b.SideToMove * found;
             won = whites >= 1000 ? std::max(1, won + 1) : whites <= -1000 ? std::min(-1, won - 1) : 0;
-            level = ply > 80 && std::abs(score) <= 5 ? level + 1 : 0;
+            level = ply > 80 && std::abs(found) <= 5 ? level + 1 : 0;
             if (won >= 5) result = 2; else if (won <= -5) result = 0; else if (level >= 14) result = 1;
             Player& other = two && (rng() & 1) ? q : p;                          // (one of the two, so that neither profits)
             const size_t before = other.branches.size();
@@ -426,8 +443,9 @@ static void judge(const std::vector<u8>& bytes, const std::vector<size_t>& games
 #endif
 
 // adds branches to the games [from, to) of a file
-static void expand(const std::vector<u8>& bytes, const std::vector<size_t>& games, std::atomic<size_t>& next, FILE* file, std::mutex& mu, int id, u64 seed, int branching, i64 branchNodes, bool deepen)
+static void expand(const std::vector<u8>& bytes, const std::vector<size_t>& games, std::atomic<size_t>& next, FILE* file, std::mutex& mu, int id, u64 seed, int branching, i64 branchNodes, bool deepen, bool rescore)
 {
+    if (rescore) deepen = true;
     Player player; player.rng.seed(seed * 1000003 + (u64)id * 7919);
     HistorySet seen;
     use(g_numbers);
@@ -440,7 +458,8 @@ static void expand(const std::vector<u8>& bytes, const std::vector<size_t>& game
             if (deepen || g_tree > 0)
             {
                 u64 name = 0; for (int i = 0; i < std::min(count, 12); i++) name = (name ^ (u64)u16(p + 8 + 4 * (size_t)i)) * 0x9E3779B97F4A7C15ULL + 1;
-                if (name >> 58 != 0) continue;                           // (the same rule as in train.cpp)
+                if ((name >> 58 != 0) != rescore) continue;              // (the same rule as in train.cpp)
+                if (rescore && (int)((name >> 20) % 100) >= branching) continue;
             }
             Board b; boardFromFen(STARTING_POS_FEN, b);
             b.ZobristHash ^= player.rng();
@@ -458,16 +477,20 @@ static void expand(const std::vector<u8>& bytes, const std::vector<size_t>& game
                 if (deepen)
                 {
                     Move best;
-                    if (ply >= random && (int)(player.rng() % 100) < branching && std::abs((int16_t)u16(p + 10 + 4 * (size_t)ply)) < 5000) score = player.search(b, seen, half, branchNodes, best, true);
+                    if (ply >= random && (rescore || (int)(player.rng() % 100) < branching) && std::abs((int16_t)u16(p + 10 + 4 * (size_t)ply)) < 5000)
+                    {
+                        score = player.search(b, seen, half, branchNodes, best, !rescore);
+                        if (rescore && Player::noisy(best)) score += 16000;               // (nothing for the network, but the positions before it may use it)
+                    }
                     Board x;
                     for (int n; at < old && ((n = u16(p + 8 + 4 * (size_t)count + 6 * (size_t)at)) == ply || n == 0xFFFF); at++)
                     {
                         const int code = u16(p + 10 + 4 * (size_t)count + 6 * (size_t)at);
                         const Board from = n == ply ? b : x;
                         x.play(from, TT::fromMove16(from, (u32)(code & 0x7FFF)));
-                        int v = 32767;
-                        if ((int)(player.rng() % 100) < branching && !(code & 0x8000)) { player.none.clear(); player.none.add(x.ZobristHash); v = player.search(x, player.none, 0, branchNodes, best, true); }
-                        player.branches.push_back({ (uint16_t)n, (uint16_t)(v == 32767 ? code | 0x8000 : code), (int16_t)v });
+                        int v = 32767; bool useless = false;
+                        if ((rescore || (int)(player.rng() % 100) < branching) && !(code & 0x8000)) { player.none.clear(); player.none.add(x.ZobristHash); v = player.search(x, player.none, 0, branchNodes, best, !rescore); useless = rescore && Player::noisy(best); }
+                        player.branches.push_back({ (uint16_t)n, (uint16_t)(v == 32767 || useless ? code | 0x8000 : code), (int16_t)v });
                     }
                 }
                 else if (ply >= random && n && g_tree > 0)                    // positions the search of this one judges, from the games train holds back: another yardstick
@@ -564,13 +587,13 @@ int main(int argc, char** argv)
         return judgeMain(a);
     }
 #endif
-    const std::string mode = !a.empty() && (a[0] == "tune" || a[0] == "match" || a[0] == "expand" || a[0] == "deepen") ? a[0] : "";
+    const std::string mode = !a.empty() && (a[0] == "tune" || a[0] == "match" || a[0] == "expand" || a[0] == "deepen" || a[0] == "rescore") ? a[0] : "";
     if (!mode.empty()) a.erase(a.begin());
     std::string tuneFile; double iterations = 0, rate = 0;
     if (mode == "tune" && a.size() > 3) { tuneFile = a[0]; iterations = std::stod(a[1]); rate = std::stod(a[2]); a.erase(a.begin(), a.begin() + 3); }
     std::string sides[2];
     if (mode == "match" && a.size() > 2) { sides[0] = a[0]; sides[1] = a[1]; a.erase(a.begin(), a.begin() + 2); }
-    std::string games; const bool old = mode == "expand" || mode == "deepen";
+    std::string games; const bool old = mode == "expand" || mode == "deepen" || mode == "rescore";
     if (old && !a.empty()) { games = a[0]; a.erase(a.begin()); }
     //now: output file, threads, nodes, and then seconds, seed, hash, branches, nodes per branch or percent, seed, hash
     if (a.size() < 5)
@@ -579,13 +602,15 @@ int main(int argc, char** argv)
                     "selfplay tune <numbers> <iterations> <rate> <output file> <threads> <nodes per move> <seconds> <seed> [hash MB] [branches in %%] [nodes per branch]\n"
                     "selfplay match <numbers A> <numbers B> <output file> <threads> <nodes per move> <seconds> <seed> [hash MB]\n"
                     "selfplay expand <games> <output file> <threads> <nodes per branch> <branches in %%> <seed> [hash MB]\n"
-                    "selfplay deepen <games> <output file> <threads> <nodes per position> <positions in %%> <seed> [hash MB]\n");
+                    "selfplay deepen <games> <output file> <threads> <nodes per position> <positions in %%> <seed> [hash MB]\n"
+                    "selfplay rescore <games> <output file> <threads> <nodes per position> <games in %%> <seed> [hash MB]\n");
         return 1;
     }
     const int threads = std::stoi(a[1]); const i64 nodes = std::stoll(a[2]); const u64 seed = std::stoull(a[4]);
     std::vector<std::pair<i64, int>> mix;
     if (a[2].find(':') != std::string::npos) { std::stringstream parts(a[2]); std::string part; while (std::getline(parts, part, ',')) { const size_t c = part.find(':'); if (c == std::string::npos) { std::printf("nodes: %s?\n", a[2].c_str()); return 1; } mix.push_back({ std::stoll(part.substr(0, c)), std::stoi(part.substr(c + 1)) }); } }
     if (const char* tree = std::getenv("CHESSICAL_TREE")) g_tree = std::atoi(tree);
+    if (const char* loose = std::getenv("CHESSICAL_LOOSE")) g_loose = std::atoll(loose);
     initBitboards(); initZobrist();
     bool network = Ev::readNetwork(CHESSICAL_NETWORK); const char* strongFile = nullptr;
 #ifdef CHESSICAL_NETFILE
@@ -637,7 +662,7 @@ int main(int argc, char** argv)
         std::fclose(f);
         auto u16 = [&](size_t i) { return (size_t)bytes[i] | (size_t)bytes[i + 1] << 8; };
         for (size_t at = 0; at + 8 <= bytes.size();) { const size_t size = 8 + 4 * u16(at) + 6 * u16(at + 4); if (at + size > bytes.size()) break; starts.push_back(at); at += size; }
-        for (int t = 0; t < threads; t++) pool.emplace_back([&, t] { expand(bytes, starts, next, file, mu, t, seed, std::stoi(a[3]), nodes, mode == "deepen"); });
+        for (int t = 0; t < threads; t++) pool.emplace_back([&, t] { expand(bytes, starts, next, file, mu, t, seed, std::stoi(a[3]), nodes, mode == "deepen", mode == "rescore"); });
     }
     else for (int t = 0; t < threads; t++) pool.emplace_back([&, t] { work(file, mu, t, o, tuning, sides[0].empty() ? nullptr : playing); });
     for (auto& t : pool) t.join();

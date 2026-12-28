@@ -206,7 +206,7 @@ static void readGames(const Options& o, std::vector<Position>& train, std::vecto
                     double v = -1;                                // (white's)
                     for (int i = count - 1; i >= random; i--)
                     {
-                        const int s = std::clamp((int)(int16_t)u16(p + 10 + 4 * (size_t)i), -3000, 3000), side = i & 1 ? -1 : 1;
+                        const int coded = (int)(int16_t)u16(p + 10 + 4 * (size_t)i), s = std::clamp(coded > 10000 && coded < 30000 ? coded - 16000 : coded, -3000, 3000), side = i & 1 ? -1 : 1;     // (+ 16000: see selfplay rescore)
                         const double w = 1 / (1 + std::exp(-side * s / givenK));
                         v = v < 0 ? w : (1 - follow) * w + follow * v;
                         smooth[(size_t)i] = side * (int)std::lround(std::clamp(givenK * std::log(v / (1 - v)), -3000.0, 3000.0));
