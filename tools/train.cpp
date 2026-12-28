@@ -10,7 +10,7 @@
 //   hold=64   one of so many games is held back to check. 1: all of them - nothing is trained, only the errors of the present evaluation shown
 //   follow=0  0.6: the score of a position of a game is averaged with those of the moves after it (0.4 of its own, 0.6 of the average that
 //             starts one move later). That comes 14% closer to the scores of very long searches, for nothing
-//   ensemble=<a.cbn,b.cbn,...>  networks whose average evaluation helps to train this one:
+//   ensemble=<a.cbn,b.cbn,...>  networks whose average evaluation helps to train this one. With teacher they are the teacher. Without:
 //   mix=0     this share of the score of a position comes from them: they are less exact, but not misled by the tactics of a single position
 //   extra=0   so many more positions per position of a game, after one or two random moves, that only they have judged
 //   branchtimes=1, furthertimes=1   how often the positions after a branch, and further on in it, are used
@@ -230,7 +230,7 @@ static void readGames(const Options& o, std::vector<Position>& train, std::vecto
                                 y.play(x, list[rng() % n]); x = y;
                             }
                             if (x.isChecked(x.SideToMove)) continue;
-                            const int v = staticEval(x);
+                            const int v = g_ensemble.empty() ? staticEval(x) : ensembleEval(x);
                             if (std::abs(v) < 4000) put(x, v, 3, 0);
                         }
                     }

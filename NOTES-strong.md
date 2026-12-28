@@ -272,6 +272,19 @@ Networks that start from the same numbers (`d2`) and learn a little from differe
 
 Another order alone changes nothing: the networks have to differ in the games they learned from, or in how often they saw them. In the match 0.00018 less error were worth 24 Elo, more than expected.
 
+**A second yardstick.** The first one consists of games of the first engine (`base.gam`), judged by the network of 27 December. So it favors networks that think like that one. The second (`selfplay deepen v1.gam`): 1161 held-back games of 28 December, judged by `m1` with 50,000 nodes per position. It predicts matches better:
+
+| Match | Elo | First yardstick | Second yardstick |
+|---|---|---|---|
+| `j2` to `m1` | +24 (+18 to +31) | -0.00018 | -0.00049 |
+| `m1` to `m2` | +2 (-4 to +8) | -0.00009 | -0.00007 |
+
+So 0.001 on the second one is worth about 50 Elo. It also ranks the training recipes differently: with the games of the first engine `w1` has 0.01230, without them 0.01207, with the new games three times 0.01203. **The old games hold the network back.**
+
+**Networks that imitate networks.** A network that starts from random numbers and only imitates `m1` on cheap positions (73 million, 3 epochs, 6 minutes) is as good as `m1` (first yardstick 0.009779 against 0.009795, second 0.01217 against 0.01209), but makes other mistakes. Two such families together, as an average of their outputs, have 0.00966 and 0.0119. One network that imitates three of them, starting from the best average (`m2`), gets close: 0.009708 and 0.01203.
+
+768 neurons (0.009807 and 0.01207) and 8 king areas (0.009807 and 0.01228 with the recipe of `w1`) are no clear gain with 27 million positions.
+
 **Better labels:** compared with the scores of 50,000 nodes, the score of 1000 nodes is off by 0.00455 (squared, in chances to win), averaged with the scores after it (`follow=0.6`) by 0.00398, and with 20% of the network's own opinion by 0.00378. A regression with everything that is known (four scores before, ten after, the result, the network there) gets to 0.00355. Training with 30% of the network's opinion (`mix=0.3`) changes nothing yet (0.009837).
 
 Tried on top of it and not used: which kind of piece hangs (0.01062), pins and pieces attacked twice (0.01060), mobility (0.01060), the number of attackers and the pawns at the king (0.01064), the number of pieces in every group (0.01066), and rows of neurons for the attacked pieces and weak squares themselves (0.01055, but about 8% more time).
