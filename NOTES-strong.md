@@ -150,6 +150,10 @@ With all pieces on the board it is off half as much as later. All margins of the
 |---|---|---|
 | reverse futility, futility, razoring, quiescence | 8766 | +7 (+1 to +12) |
 | **also null move, ProbCut, singular extensions** | 8337 | **+12 (+6 to +18)** |
+| ... against that: also the window at the root, double extensions, the depth after a reduction | 8154 | +6 (0 to +12), used |
+| ... 125% to 35% instead of 115% to 50% | 7960 | -3 (-9 to +3) |
+
+Reductions that depend on the number of pieces (half a ply more with 32 pieces and less with 8, against the opposite): +3 (-3 to +8), 8894 games. Not used, but it can be tuned (`LmrPieces`).
 
 What else tells how uncertain the evaluation is? With the pieces taken into account not much is left: weak squares at the own king make it 11 to 20% worse, a piece attacked by a cheaper one 24%, a loose piece 14%.
 
