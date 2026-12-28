@@ -34,7 +34,8 @@
 //
 // The environment variable CHESSICAL_TREE says how many % of the branches are not random moves but positions
 // that the search of the game's position has judged itself: any of them, as likely as any other. The way there is written as a branch and
-// what follows it, without scores (the first with + 32768, like all that can't be used).
+// what follows it, without scores (the first with + 32768, like all that can't be used). With expand: only for the games train holds back,
+// as a yardstick for what the search really asks the network.
 //
 // A game in the file: u16 number of moves, u8 result (0 black wins, 1 draw, 2 white wins), u8 number of random moves at the
 // start, u16 number of branches, u16 0; then for every move u16 move (from, to << 6, special << 12, see TT::move16) and i16 score
@@ -436,7 +437,7 @@ static void expand(const std::vector<u8>& bytes, const std::vector<size_t>& game
         for (size_t g = block; g < std::min(games.size(), block + 16); g++)
         {
             const size_t p = games[g]; const int count = u16(p), random = bytes[p + 3], old = u16(p + 4);
-            if (deepen)
+            if (deepen || g_tree > 0)
             {
                 u64 name = 0; for (int i = 0; i < std::min(count, 12); i++) name = (name ^ (u64)u16(p + 8 + 4 * (size_t)i)) * 0x9E3779B97F4A7C15ULL + 1;
                 if (name >> 58 != 0) continue;                           // (the same rule as in train.cpp)
@@ -467,6 +468,15 @@ static void expand(const std::vector<u8>& bytes, const std::vector<size_t>& game
                         int v = 32767;
                         if ((int)(player.rng() % 100) < branching && !(code & 0x8000)) { player.none.clear(); player.none.add(x.ZobristHash); v = player.search(x, player.none, 0, branchNodes, best, true); }
                         player.branches.push_back({ (uint16_t)n, (uint16_t)(v == 32767 ? code | 0x8000 : code), (int16_t)v });
+                    }
+                }
+                else if (ply >= random && n && g_tree > 0)                    // positions the search of this one judges, from the games train holds back: another yardstick
+                {
+                    if ((int)(player.rng() % 100) < branching && std::abs((int16_t)u16(p + 10 + 4 * (size_t)ply)) < 1000)
+                    {
+                        Move best; player.search(b, seen, half, 4000, best, true);
+                        const Searcher::Sample sample = player.searcher->sample;
+                        if (sample.ply > 0) player.follow(b, sample.path, sample.ply, ply, branchNodes);
                     }
                 }
                 else if (ply >= random && n) player.branch(b, list, n, m, ply, branching, branchNodes);

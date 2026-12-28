@@ -166,6 +166,17 @@ A margin with these signs (`RfpSigns`) saves 5% more nodes at depth 1, 33% at de
 
 The same study for late move reductions (1.8 million moves, every reduction from 0 to 7 plies searched): a formula with all signs would miss 7% fewer good moves for the same work, or do the same with 2% less. Not worth it: those numbers are tuned well already.
 
+**The same method fails for the moves themselves.** At 165,000 nodes every quiet move was searched (4.5 million). By far the best signs that a move raises alpha are the distance of the evaluation from alpha, its place in the order, its history - and that it doesn't lose material (odds x20). Used in matches, all lost badly:
+
+| Rule from those numbers | What it promised | Elo |
+|---|---|---|
+| quiet moves that lose material tried last | first good move at place 2.9 instead of 3.5, 4% fewer nodes per depth | **-27 (-32 to -21)** |
+| one score of all signs decides which quiet moves are left out, to depth 8 | 8 to 13% fewer nodes with as many good moves missed | **-36 (-42 to -31)** |
+
+The numbers count how often a good move is missed, not what it would have been worth. Sacrifices are rarely good, but then they decide the game, and nothing else replaces them. A cut by the evaluation (above) has no such moves. So: measure first, but trust only matches.
+
+Also without success: quiet moves ordered by the network's evaluation of the position after them, from depth 6 on (-6, -11 to -1, at equal time); margins that grow with the evaluation itself (-1, -7 to +5). More quiet moves tried with many pieces on the board against more with few: +7 (+2 to +13), to be tuned (`LmpPieces`).
+
 What else tells how uncertain the evaluation is? With the pieces taken into account not much is left: weak squares at the own king make it 11 to 20% worse, a piece attacked by a cheaper one 24%, a loose piece 14%.
 
 **Endgames the network doesn't know** (`Searcher::endgame`): with bishop and knight against a bare king strong mode mated in 6 of 12 games within 50 moves (20,000 nodes per move, against itself), with two bishops in 8 of 12. Now the evaluation shows the way to the right corner: 24 of 24 and 12 of 12, also with 5,000 nodes. A rook pawn whose last square the bishop doesn't attack is a draw now when the king stands in front of it. In 76,000 training games such endings decided about 0.2%, so this isn't about Elo.
@@ -312,6 +323,11 @@ Another order alone changes nothing: the networks have to differ in the games th
 | `m1` to `m2` | +2 (-4 to +8) | -0.00009 | -0.00007 |
 
 So 0.001 on the second one is worth about 50 Elo. It also ranks the training recipes differently: with the games of the first engine `w1` has 0.01230, without them 0.01207, with the new games three times 0.01203. **The old games hold the network back.**
+
+**Which yardstick is right?** A third kind (`selfplay expand` with `CHESSICAL_TREE=100`): 50,000 positions that the search itself has judged, from held-back games, then searched with 40,000 nodes. Nine matches between networks against all yardsticks:
+
+- The best single one is the **first**, the games of the first engine: 94 Elo per 0.001 (positions of games). Together with the positions of the search: 68 and 13 Elo per 0.001 fit all nine matches.
+- The newer games alone mislead: a network that was better there by 0.00026 (`m3`: no old games, average with `m2`) lost by 4 Elo (-11 to +2). Their scores come from networks of the same family, and so they reward the same mistakes.
 
 **Networks that imitate networks.** A network that starts from random numbers and only imitates `m1` on cheap positions (73 million, 3 epochs, 6 minutes) is as good as `m1` (first yardstick 0.009779 against 0.009795, second 0.01217 against 0.01209), but makes other mistakes. Two such families together, as an average of their outputs, have 0.00966 and 0.0119. One network that imitates three of them, starting from the best average (`m2`), gets close: 0.009708 and 0.01203.
 
