@@ -366,7 +366,7 @@ namespace Tune
     CHESSICAL_TUNABLE TimeStable = 60;      // ... and when the last four iterations had the same best move
     // the selective search (Searcher::strong). These do change scores: that search isn't exact
 #define CHESSICAL_STRONG_TUNABLES(X) \
-    X(RfpDepth, 8) X(Rfp, 55) X(RfpPv, 1) X(RfpWorse, 9) X(RfpMove, 1) X(Razor, 109) X(RazorBase, 199) X(IirDepth, 4) \
+    X(RfpDepth, 5) X(Rfp, 55) X(RfpPv, 1) X(RfpWorse, 9) X(RfpMove, 1) X(Razor, 109) X(RazorBase, 199) X(IirDepth, 4) \
     X(NullBase, 4) X(NullDiv, 183) X(NullMargin, 137) X(NullCut, 1) X(ProbCut, 203) X(ProbDepth, 7) \
     X(LmrBase, 118) X(LmrDiv, 208) X(LmrCapture, 63) X(LmrPv, 12) X(LmrImprove, 18) X(LmrTTCap, 14) X(LmrCheck, 10) X(LmrCutoffs, 10) \
     X(LmrKiller, 31) X(LmrCorr, 3) X(CutNode, 26) X(HistDiv, 11643) X(HistDiv2, 7284) X(Deeper, 19) \
@@ -392,7 +392,7 @@ namespace Tune
     X(RfpThreat2, 0) X(NullThreat2, 0) X(LmpThreat, 0) X(FutThreat, 0) X(LmrThreat, 0) X(QThreat, 0) X(QThreat2, 0) \
     X(RfpAttack, 0) X(RfpPieces, 0) X(FutAttack, 0) X(LmrAttack, 0) X(OrderAttack, 0) \
     X(WideFew, 115) X(WideMany, 50) X(WideWhere, 4095) X(LmrPieces, 0) X(LmpPieces, 0) X(NullPieces, 0) X(RfpMore, 100) X(FutMore, 100) X(WideEval, 0) X(OrderEval, 0) X(OrderEvalDepth, 8) \
-    X(RfpSigns, 1) X(RfpPly, 78) X(RfpLess, 45) X(RfpNumber, 16) X(RfpCame, 10) X(RfpCut, 11) X(RfpUpper, 48) X(RfpImprove, 5) X(RfpNull, 0) \
+    X(RfpSigns, 0) X(RfpPly, 78) X(RfpLess, 45) X(RfpNumber, 16) X(RfpCame, 10) X(RfpCut, 11) X(RfpUpper, 48) X(RfpImprove, 5) X(RfpNull, 0) \
     X(TimeDiv, 23) X(TimeInc, 81) X(TimeSoft, 79) X(TimeMost, 385) X(TimeEarly, 83) X(TimeStable, 170) X(TimeStep, 17) X(TimeNodes, 178) X(TimeShare, 120) X(TimeFall, 20) X(TimeFallNow, 7)
 #define X(name, value) CHESSICAL_TUNABLE S_##name = value;
     CHESSICAL_STRONG_TUNABLES(X)

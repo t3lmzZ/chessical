@@ -136,6 +136,18 @@ The tuning games are saved as training data (`arena ... -games`), but see above.
 
 For comparison: **4 threads against 1: +105 (+73 to +140)**, 160 games at 1 s + 10 ms on 4 cores.
 
+### Short tests mislead for pruning
+
+All tests of 28 December with 3000 nodes per move said that the next two sections help: +12, +6 and +7 Elo. With longer searches nothing is left of it:
+
+| Test | Conditions | Games | Elo |
+|---|---|---|---|
+| margins by the number of pieces | 20,000 nodes | 1489 | +1 (-10 to +12) |
+| reverse futility pruning by its signs, to depth 8 | 20,000 nodes | 2021 | -4 (-13 to +5) |
+| both together | 3 s + 30 ms | 600 | -9 (-22 to +4) |
+
+Both prune more, and that pays only while the search is shallow. So the second one is switched off again (`RfpSigns`), the first one stays, to be tuned. From now on: search changes are tested with at least 20,000 nodes, and the tuning plays with 8000 to 100,000. Networks can still be compared with 3000: that is a question of the evaluation.
+
 ### Margins that depend on the number of pieces
 
 How far is the evaluation off? 24,000 quiet positions of games, scores of depths 4 to 8 against the evaluation, in one case of twenty at least this far below it:
@@ -323,6 +335,10 @@ Another order alone changes nothing: the networks have to differ in the games th
 | `m1` to `m2` | +2 (-4 to +8) | -0.00009 | -0.00007 |
 
 So 0.001 on the second one is worth about 50 Elo. It also ranks the training recipes differently: with the games of the first engine `w1` has 0.01230, without them 0.01207, with the new games three times 0.01203. **The old games hold the network back.**
+
+**What counts is telling neighbours apart.** A network that learned from the new games alone (`k1`) predicts the results of 3.8 million unseen positions better than `m2` (squared error 0.07786 against 0.07849), and lost by **-16 Elo (-21 to -10)**. A search compares positions that differ by a move or two. So another yardstick: 10,000 positions of held-back games, the positions after the five moves that look best and one more, 20,000 nodes each, and the error of the *differences* between them. It explains ten matches better than any other single number (67 Elo per 0.001), among them that one.
+
+Training games now judge five alternatives at 30% of the positions (`CHESSICAL_SIBLINGS=5`). Ten minutes of such games taught more than 25 minutes of the usual ones: error among neighbours 7.065 instead of 7.104, on the first yardstick 9.83 and 9.81, on positions of the search 12.20 and 12.37 (each averaged with the start). `train together=0.5`: half of what the network misjudges in all neighbours alike is taken out of their scores, which helps a little more. `m4` = `m2` and two networks trained on from it with these games, averaged: better on every yardstick.
 
 **Which yardstick is right?** A third kind (`selfplay expand` with `CHESSICAL_TREE=100`): 50,000 positions that the search itself has judged, from held-back games, then searched with 40,000 nodes. Nine matches between networks against all yardsticks:
 

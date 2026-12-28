@@ -22,6 +22,8 @@
 //   share=1   only this share of the games, chosen by seed. For several networks that are averaged afterwards (see convert): they have to
 //             differ in the games they learned from, another order of the same games changes next to nothing
 //   most=5000 positions with a score farther from 0 than this are left out
+//   together=1   for positions after different moves of the same one (see CHESSICAL_SIBLINGS in selfplay.cpp): how much of what the present network
+//             (CHESSICAL_STRONG_NET) misjudges in all of them alike the scores keep. 0: they only teach to tell these positions apart
 //   checkfiles=n   only the games of the first n files are used to check (those held back from the other files are left out)
 //   even=0    1: positions count the less, the farther the network is off with that number of pieces (its error on the positions to check, before
 //             the training). With 20 pieces it is four times that of the opening, and without this the opening hardly counts. 0.5: half of the way
@@ -161,7 +163,7 @@ static void readGames(const Options& o, std::vector<Position>& train, std::vecto
     const double givenK = o.num("k", 0) > 0 ? o.num("k", 0) : 163, givenLambda = o.num("lambda", 0.75);
     struct Errors { double sum[3] = {}; i64 n[3] = {}; };                                    // positions of games, after a branch, further on in it
     std::vector<Errors> present(threads);                         // the errors of the engine's present evaluation on the games held back
-    const u64 oneOf = (u64)std::max(1.0, o.num("hold", 64)); const double follow = o.num("follow", 0), share = o.num("share", 1); const int farthest = (int)o.num("most", 5000);
+    const u64 oneOf = (u64)std::max(1.0, o.num("hold", 64)); const double follow = o.num("follow", 0), share = o.num("share", 1), together = o.num("together", 1); const int farthest = (int)o.num("most", 5000);
     const double mix = o.num("mix", 0), extra = o.num("extra", 0); const int noisy = (int)o.num("noisy", 0), branchTimes = (int)o.num("branchtimes", 1), furtherTimes = (int)o.num("furthertimes", 1);
     { std::stringstream list(o.str("ensemble")); std::string net; while (std::getline(list, net, ',')) { g_ensemble.push_back(std::make_unique<Big::Weights>()); if (!Big::load(net.c_str(), *g_ensemble.back())) { std::printf("can't use %s\n", net.c_str()); std::exit(1); } } }
     if ((mix > 0 || extra > 0) && g_ensemble.empty()) { std::printf("mix and extra need an ensemble\n"); std::exit(1); }
@@ -201,6 +203,7 @@ static void readGames(const Options& o, std::vector<Position>& train, std::vecto
                 std::mt19937_64 rng(teacher || extra > 0 ? seed * 1000003 + (u64)g * 7919 : 0);      // (both times the same)
                 Board b; boardFromFen(STARTING_POS_FEN, b);
                 static thread_local std::vector<int> smooth; smooth.assign((size_t)count, 0);
+                static thread_local std::vector<std::pair<Board, int>> group;
                 if (follow > 0 && !hold && write)                 // the chances to win from here on: this score, the next one, ... , each counting less
                 {
                     double v = -1;                                // (white's)
@@ -239,7 +242,7 @@ static void readGames(const Options& o, std::vector<Position>& train, std::vecto
                     if (teacher == 0 || games_)
                     {
                         if (i >= random && std::abs(score) < (hold ? 5000 : farthest) && (noisy > 0 || (m.isQuiet() && !(m.flags >= P::KnightPromotion && m.flags < P::CastleShort))) && !b.isChecked(b.SideToMove)) put(b, follow > 0 && !hold ? smooth[(size_t)i] : score, result, 0);
-                        Board side;
+                        Board side; group.clear();
                         for (bool known = false; branch < branches; branch++)
                         {
                             const size_t q = p + 8 + 4 * (size_t)count + 6 * (size_t)branch;
@@ -253,7 +256,18 @@ static void readGames(const Options& o, std::vector<Position>& train, std::vecto
                             if (!known) continue;
                             side.play(from, other);
                             if (!useBranches || ((code & 0x8000) && noisy < 2) || std::abs(v) >= (hold ? 5000 : farthest) || (goesOn && useBranches == 2)) continue;
-                            if (!side.isChecked(side.SideToMove)) for (int n = 0; n < (hold ? 1 : goesOn ? furtherTimes : branchTimes); n++) put(side, v, 3, goesOn ? 2 : 1);
+                            if (side.isChecked(side.SideToMove)) continue;
+                            if (together < 1 && !hold && !goesOn) { group.push_back({ side, v }); continue; }
+                            for (int n = 0; n < (hold ? 1 : goesOn ? furtherTimes : branchTimes); n++) put(side, v, 3, goesOn ? 2 : 1);
+                        }
+                        double off = 0;                                          // how far the network is off on average, in chances to win
+                        const auto chance = [&](double x) { return 1 / (1 + std::exp(-x / givenK)); };
+                        if (write && group.size() > 1) { for (auto& [x, v] : group) off += chance(v) - chance(staticEval(x)); off /= (double)group.size(); }
+                        for (auto& [x, v] : group)
+                        {
+                            const double t = std::clamp(chance(v) - (1 - together) * off, 1e-6, 1 - 1e-6);
+                            const int score = group.size() > 1 && write ? (int)std::lround(std::clamp(givenK * std::log(t / (1 - t)), -4900.0, 4900.0)) : v;
+                            for (int n = 0; n < branchTimes; n++) put(x, score, 3, 1);
                         }
                     }
                     if (extra > 0 && !hold && i >= random)              // positions nobody has searched, after one or two random moves: the ensemble's opinion
