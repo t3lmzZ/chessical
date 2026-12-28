@@ -6,7 +6,7 @@ The selective search (UCI option `Search` = `Strong`), its measurements and what
 
 - `Exact` is still the default and unchanged: same `bench` node counts as the network branch, `verify 5 3 0` with 0 mismatches.
 - The self-checking build (`-DCHESSICAL_CHECK`) covers strong mode: evaluations, hash keys, legality, check flags and evasions without a difference on 8 positions.
-- Strong mode has its own network (`i2`, embedded). All four CPU levels search the same nodes with it.
+- Strong mode has its own network (`i3`, embedded). It is `i2` trained once more with better labels (see "Averaged scores"): +8 Elo (+1 to +15) at 8000 nodes.
 - The numbers in the code are the second set from the tuning (28 December, the average over pairs 72,000 to 80,000): **+43 Elo (+29 to +58) at 3 s + 30 ms, +19 (+7 to +32) at 0.6 s + 6 ms** against the first set, which was +61 and +67 against the ones before.
 - **Against version 2.0 (2715 on the CCRL Blitz scale): 277 wins, 15 draws, 8 losses**, 2 s + 20 ms, +505 Elo (+443 to +599). Such a large difference says little about the CCRL scale: it still has to be measured against engines around 3000.
 - Nothing here is released.
@@ -188,6 +188,8 @@ What decides now is the number of positions. The two larger networks are worth t
 So 0.85 stays. The yardstick alone would not have shown it: with 1.00 a network predicts the deep scores as well as with 0.85.
 
 **Rounding**: the output weights counted in 64ths until 28 December. In 512ths the same network has an error of 0.011177 instead of 0.011230 on the yardstick, for nothing. The feature weights (255ths) are fine enough.
+
+**Averaged scores** (`train follow=0.6`): the score of a game position is averaged with those of the moves after it, each counting 0.6 times as much as the one before. Such labels are 14% closer (mean squared error of the chances to win) to searches with 50,000 nodes than the scores of 1000 nodes alone. The best weights by regression: 0.5 for the own score, more for the positions with the same side to move than for the others, 0.02 for the result. The yardstick doesn't change (0.01116), the matches do: **+8 Elo (+1 to +15)**, 4000 games at 8000 nodes.
 
 **Two networks know more than one**: three quarters `i2` and one quarter the small network of the exact mode (ce2da65, trained on 119 million other positions) have an error of 0.01107, `i2` alone 0.01123, the small one 0.01225. `train blend=0.25 teacher=...` imitates such a mixture.
 

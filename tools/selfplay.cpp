@@ -21,7 +21,7 @@
 // speed too much: in longer games better decisions count for more than here and speed for less. The environment variable
 // CHESSICAL_TIME_SHARE sets another share than 0.4 (0: nodes, 1: time).
 // 'match' (-DCHESSICAL_TUNE): two sets of numbers play each other in the same way, without branches; '-' for a set: the engine's own.
-// Ten minutes give about 18,000 games with 2000 nodes per move, enough to see 5 Elo.
+// "<numbers>@<network.cbn>" for a side: with that network. Ten minutes give about 18,000 games with 2000 nodes per move, enough to see 5 Elo.
 // 'expand' adds branches to games that were played before. Its output has the same games, without the scores of the game itself.
 // 'deepen' searches positions of the games that train holds back (one game of 64) and their branches again with more nodes: a
 // yardstick for networks. The other positions get no score.
@@ -61,12 +61,12 @@ enum
 #undef X
     NUMBERS
 };
-struct Numbers { int v[NUMBERS]; };
+struct Numbers { int v[NUMBERS]; const Big::Weights* net; };       // (and the network that goes with them)
 static Numbers g_numbers = { {
 #define X(name, value) value,
     CHESSICAL_STRONG_TUNABLES(X)
 #undef X
-} };
+}, &Big::network };
 static const char* const NAMES[NUMBERS] = {
 #define X(name, value) #name,
     CHESSICAL_STRONG_TUNABLES(X)
@@ -77,6 +77,7 @@ static void use(const Numbers& n)
 #define X(name, value) Tune::S_##name = n.v[N_##name];
     CHESSICAL_STRONG_TUNABLES(X)
 #undef X
+    Big::current = n.net;
 }
 struct Tuned { int index; double value, low, high, step; };
 //lines "s_<Name> <value> [<min> <max> <step>]"; sets g_numbers
@@ -433,8 +434,12 @@ int main(int argc, char** argv)
     for (int i = 0; i < 2 && !sides[0].empty(); i++)
     {
         g_numbers = own;
-        if (sides[i] != "-" && !readNumbers(sides[i].c_str(), nullptr, nullptr)) return 1;
+        const size_t at = sides[i].find('@'); const std::string numbers = sides[i].substr(0, at);
+        if (numbers != "-" && !readNumbers(numbers.c_str(), nullptr, nullptr)) return 1;
         playing[i] = g_numbers;
+        if (at == std::string::npos) continue;
+        auto* w = new (std::align_val_t(64)) Big::Weights; playing[i].net = w;
+        if (!Big::load(sides[i].c_str() + at + 1, *w)) { std::printf("can't use %s\n", sides[i].c_str() + at + 1); return 1; }
     }
 #else
     sides[0].clear();
