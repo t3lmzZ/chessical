@@ -13,6 +13,8 @@
 //   ensemble=<a.cbn,b.cbn,...>  networks whose average evaluation helps to train this one:
 //   mix=0     this share of the score of a position comes from them: they are less exact, but not misled by the tactics of a single position
 //   extra=0   so many more positions per position of a game, after one or two random moves, that only they have judged
+//   branchtimes=1, furthertimes=1   how often the positions after a branch, and further on in it, are used
+//   noisy=0   1: also positions of games whose best move is a capture or promotion; 2: such branches, too
 //   dump=<file>  writes kind, score, result and present evaluation of every position held back, 16 bits each
 //   convert=<x.flt> out=<name>   only writes the network for the engine (<name>.cbn) once more, from the numbers as trained
 //   checkfiles=n   only the games of the first n files are used to check (those held back from the other files are left out)
@@ -151,7 +153,7 @@ static void readGames(const Options& o, std::vector<Position>& train, std::vecto
     struct Errors { double sum[3] = {}; i64 n[3] = {}; };                                    // positions of games, after a branch, further on in it
     std::vector<Errors> present(threads);                         // the errors of the engine's present evaluation on the games held back
     const u64 oneOf = (u64)std::max(1.0, o.num("hold", 64)); const double follow = o.num("follow", 0);
-    const double mix = o.num("mix", 0), extra = o.num("extra", 0);
+    const double mix = o.num("mix", 0), extra = o.num("extra", 0); const int noisy = (int)o.num("noisy", 0), branchTimes = (int)o.num("branchtimes", 1), furtherTimes = (int)o.num("furthertimes", 1);
     { std::stringstream list(o.str("ensemble")); std::string net; while (std::getline(list, net, ',')) { g_ensemble.push_back(std::make_unique<Big::Weights>()); if (!Big::load(net.c_str(), *g_ensemble.back())) { std::printf("can't use %s\n", net.c_str()); std::exit(1); } } }
     if ((mix > 0 || extra > 0) && g_ensemble.empty()) { std::printf("mix and extra need an ensemble\n"); std::exit(1); }
     auto read = [&](int t, bool write)
@@ -226,7 +228,7 @@ static void readGames(const Options& o, std::vector<Position>& train, std::vecto
                     }
                     if (teacher == 0 || games_)
                     {
-                        if (i >= random && std::abs(score) < 5000 && m.isQuiet() && !(m.flags >= P::KnightPromotion && m.flags < P::CastleShort) && !b.isChecked(b.SideToMove)) put(b, follow > 0 && !hold ? smooth[(size_t)i] : score, result, 0);
+                        if (i >= random && std::abs(score) < 5000 && (noisy > 0 || (m.isQuiet() && !(m.flags >= P::KnightPromotion && m.flags < P::CastleShort))) && !b.isChecked(b.SideToMove)) put(b, follow > 0 && !hold ? smooth[(size_t)i] : score, result, 0);
                         Board side;
                         for (bool known = false; branch < branches; branch++)
                         {
@@ -240,8 +242,8 @@ static void readGames(const Options& o, std::vector<Position>& train, std::vecto
                             known = !other.isNull();
                             if (!known) continue;
                             side.play(from, other);
-                            if (!useBranches || (code & 0x8000) || std::abs(v) >= 5000 || (goesOn && useBranches == 2)) continue;
-                            if (!side.isChecked(side.SideToMove)) put(side, v, 3, goesOn ? 2 : 1);
+                            if (!useBranches || ((code & 0x8000) && noisy < 2) || std::abs(v) >= 5000 || (goesOn && useBranches == 2)) continue;
+                            if (!side.isChecked(side.SideToMove)) for (int n = 0; n < (hold ? 1 : goesOn ? furtherTimes : branchTimes); n++) put(side, v, 3, goesOn ? 2 : 1);
                         }
                     }
                     if (extra > 0 && !hold && i >= random)              // positions nobody has searched, after one or two random moves: the ensemble's opinion
