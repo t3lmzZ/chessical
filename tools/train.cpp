@@ -4,12 +4,17 @@
 //   AVX-512: add -DTRAIN_AVX512. Not -march=native, chessical.cpp chooses its instruction sets itself)
 //
 //   train files=<a.gam,b.gam,...> out=<name> [init=<x.flt>] [teacher=<positions per game position>] [epochs=10] [lr=0.001] [lrend=0.01]
-//         [lambda=0.75] [k=0] [batch=16384] [max=<positions>] [power=2] [seed=1] [branch=1] [games=0] [areas=1] [checkfiles=<n>]
+//         [lambda=0.75] [k=0] [batch=16384] [max=<positions>] [power=2] [seed=1] [branch=1] [games=0] [areas=1] [blend=0] [checkfiles=<n>]
 //
+//   branch    0: only positions of the games; 2: not those a refuted branch leads to (see selfplay.cpp)
+//   hold=64   one of so many games is held back to check. 1: all of them - nothing is trained, only the errors of the present evaluation shown
+//   convert=<x.flt> out=<name>   only writes the network for the engine (<name>.cbn) once more, from the numbers as trained
 //   checkfiles=n   only the games of the first n files are used to check (those held back from the other files are left out)
 //   out       writes <name>.flt (the numbers as trained, to go on from) and <name>.cbn (for the engine)
 //   teacher   instead of the scores of the games: imitate the present evaluation on positions after 0 to 3 random moves. Such
 //             positions cost next to nothing, and a network that starts from there needs far fewer games
+//   blend=0   the evaluation to imitate: this share of the small network's (that of the exact search), the rest from the network named in
+//             CHESSICAL_STRONG_NET. Two networks that learned from different games know more together than each of them
 //   games=1   with teacher: the scores of the games, too. The imitation then keeps the network from learning few games by heart
 //   areas=1   how fast the areas' own part of the rows learns, as a share of the rate; 0: only the rows shared by all king
 //             areas learn (for little data)
@@ -72,63 +77,76 @@ struct Options
     double num(const char* n, double d) const { auto i = v.find(n); return i == v.end() ? d : std::stod(i->second); }
 };
 
+static double g_blend = 0;
 static int staticEval(Board& b)
 {
     static thread_local Board::NetCache small; static thread_local std::unique_ptr<Board::BigCache> big;
-    if (Big::ready) { if (!big) { big = std::make_unique<Board::BigCache>(); Board::clearCache(*big); } b.refreshBig(*big); return b.bigScore(); }
+    int large = 0;
+    if (Big::ready) { if (!big) { big = std::make_unique<Board::BigCache>(); Board::clearCache(*big); } b.refreshBig(*big); large = b.bigScore(); if (g_blend == 0) return large; }
     if (!small.valid) Board::clearCache(small);
-    b.refreshNet(small); return b.signedScore();
+    b.refreshNet(small);
+    return Big::ready ? (int)std::lround((1 - g_blend) * large + g_blend * b.signedScore()) : b.signedScore();
 }
 
-// reads the games and turns them into positions, all threads at once
+// reads the games and turns them into positions, all threads at once. Twice: the first time they are only counted, so that the memory
+// for hundreds of millions of positions is needed once
 static void readGames(const Options& o, std::vector<Position>& train, std::vector<Position>& check)
 {
-    std::vector<u8> bytes; size_t checkEnd = 0; int filesLeft = (int)o.num("checkfiles", 1e6);
+    std::vector<u8> bytes; size_t checkEnd = 0, all = 0; int filesLeft = (int)o.num("checkfiles", 1e6);
+    std::vector<std::pair<FILE*, size_t>> files;
     std::stringstream names(o.str("files")); std::string name;
     while (std::getline(names, name, ','))
     {
         FILE* f = std::fopen(name.c_str(), "rb");
         if (!f) { std::printf("can't read %s\n", name.c_str()); std::exit(1); }
-        std::fseek(f, 0, SEEK_END); const size_t n = (size_t)std::ftell(f); std::fseek(f, 0, SEEK_SET);
-        const size_t at = bytes.size(); bytes.resize(at + n);
-        if (std::fread(bytes.data() + at, 1, n, f) != n) std::exit(1);
-        std::fclose(f);
-        if (filesLeft-- > 0) checkEnd = bytes.size();
+        std::fseek(f, 0, SEEK_END); files.push_back({ f, (size_t)std::ftell(f) }); all += files.back().second; std::fseek(f, 0, SEEK_SET);
+    }
+    bytes.resize(all); all = 0;
+    for (auto [f, n] : files)
+    {
+        if (std::fread(bytes.data() + all, 1, n, f) != n) std::exit(1);
+        std::fclose(f); all += n;
+        if (filesLeft-- > 0) checkEnd = all;
     }
     std::vector<size_t> games; size_t at = 0;
     auto u16 = [&](size_t i) { return (int)bytes[i] | (int)bytes[i + 1] << 8; };
     while (at + 8 <= bytes.size()) { const size_t size = 8 + 4 * (size_t)u16(at) + 6 * (size_t)u16(at + 4); if (at + size > bytes.size()) break; games.push_back(at); at += size; }
     const int teacher = (int)o.num("teacher", 0), games_ = (int)o.num("games", 0), useBranches = (int)o.num("branch", 1); const u64 seed = (u64)o.num("seed", 1);
     const int threads = (int)std::max(1u, std::thread::hardware_concurrency());
-    std::vector<std::vector<Position>> parts(threads), held(threads); std::atomic<size_t> next{ 0 }; std::atomic<i64> bad{ 0 };
+    std::vector<std::vector<Position>> held(threads); std::atomic<size_t> next{ 0 }; std::atomic<i64> bad{ 0 };
+    std::vector<size_t> place(games.size() / 64 + 2, 0);          // where the positions of every 64 games start
     const double givenK = o.num("k", 0) > 0 ? o.num("k", 0) : 163, givenLambda = o.num("lambda", 0.75);
-    std::vector<double> present(threads, 0); std::vector<i64> counted(threads, 0);          // the error of the engine's present evaluation on the games held back
-    std::vector<std::thread> pool;
-    for (int t = 0; t < threads; t++) pool.emplace_back([&, t]
+    struct Errors { double sum[3] = {}; i64 n[3] = {}; };                                    // positions of games, after a branch, further on in it
+    std::vector<Errors> present(threads);                         // the errors of the engine's present evaluation on the games held back
+    const u64 oneOf = (u64)std::max(1.0, o.num("hold", 64));
+    auto read = [&](int t, bool write)
     {
-        std::mt19937_64 rng(seed * 1000003 + (u64)t * 7919);
         for (size_t block; (block = next.fetch_add(64)) < games.size();)
+        {
+            size_t at = write ? place[block / 64] : 0;
             for (size_t g = block; g < std::min(games.size(), block + 64); g++)
             {
                 const size_t p = games[g]; const int count = u16(p), result = bytes[p + 2], random = bytes[p + 3], branches = u16(p + 4);
                 u64 name = 0; for (int i = 0; i < std::min(count, 12); i++) name = (name ^ (u64)u16(p + 8 + 4 * (size_t)i)) * 0x9E3779B97F4A7C15ULL + 1;
-                const bool hold = name >> 58 == 0;                // one of 64 games is held back, chosen by its first moves: the same one in every file
-                if (hold && p >= checkEnd) continue;
-                std::vector<Position>& to = hold ? held[t] : parts[t];
-                auto judge = [&](Board& x, int score, int result)
+                const bool hold = oneOf == 64 ? name >> 58 == 0 : (name >> 40) % oneOf == 0;      // chosen by its first moves: the same game in every file
+                if (hold && (p >= checkEnd || !write)) continue;
+                auto put = [&](Board& x, int score, int result, int kind)
                 {
-                    if (!hold || (teacher > 0 && !games_)) return;
+                    if (!hold) { if (write) train[at] = positionOf(x, score, result); at++; return; }
+                    held[t].push_back(positionOf(x, score, result));
+                    if (teacher > 0 && !games_) return;
                     const bool white = x.SideToMove == WHITE;
                     const double p = 1 / (1 + std::exp(-staticEval(x) / givenK)), y = 1 / (1 + std::exp(-score / givenK));
                     const double e = p - (result > 2 ? y : givenLambda * y + (1 - givenLambda) * (white ? result : 2 - result) * 0.5);
-                    present[t] += e * e; counted[t]++;
+                    present[t].sum[kind] += e * e; present[t].n[kind]++;
                 };
+                std::mt19937_64 rng(teacher ? seed * 1000003 + (u64)g * 7919 : 0);      // (both times the same)
                 Board b; boardFromFen(STARTING_POS_FEN, b);
                 int branch = 0;
                 for (int i = 0; i < count; i++)
                 {
                     const Move m = TT::fromMove16(b, (u32)u16(p + 8 + 4 * i));
-                    if (m.isNull()) { bad++; break; }
+                    if (m.isNull()) { bad += write; break; }
                     const int score = (int16_t)u16(p + 10 + 4 * i);
                     if (teacher > 0 && !(games_ && hold))         // (the check is always on the games then)
                     {
@@ -145,35 +163,51 @@ static void readGames(const Options& o, std::vector<Position>& train, std::vecto
                             }
                             if (x.isChecked(x.SideToMove)) continue;
                             const int v = staticEval(x);
-                            if (std::abs(v) < 4000) to.push_back(positionOf(x, v, 3));
+                            if (std::abs(v) < 4000) put(x, v, 3, 0);
                         }
                     }
                     if (teacher == 0 || games_)
                     {
-                        if (i >= random && std::abs(score) < 5000 && m.isQuiet() && !(m.flags >= P::KnightPromotion && m.flags < P::CastleShort) && !b.isChecked(b.SideToMove)) { to.push_back(positionOf(b, score, result)); judge(b, score, result); }
-                        for (; branch < branches; branch++)
+                        if (i >= random && std::abs(score) < 5000 && m.isQuiet() && !(m.flags >= P::KnightPromotion && m.flags < P::CastleShort) && !b.isChecked(b.SideToMove)) put(b, score, result, 0);
+                        Board side;
+                        for (bool known = false; branch < branches; branch++)
                         {
                             const size_t q = p + 8 + 4 * (size_t)count + 6 * (size_t)branch;
-                            if (u16(q) != i) break;
+                            const bool goesOn = u16(q) == 0xFFFF;                    // from the branch before it
+                            if (!goesOn && u16(q) != i) break;
+                            if (goesOn && !known) continue;
                             const int code = u16(q + 2), v = (int16_t)u16(q + 4);
-                            const Move other = TT::fromMove16(b, (u32)(code & 0x7FFF));
-                            if (!useBranches || (code & 0x8000) || other.isNull() || std::abs(v) >= 5000) continue;
-                            Board x; x.play(b, other);
-                            if (!x.isChecked(x.SideToMove)) { to.push_back(positionOf(x, v, 3)); judge(x, v, 3); }
+                            const Board from = goesOn ? side : b;
+                            const Move other = TT::fromMove16(from, (u32)(code & 0x7FFF));
+                            known = !other.isNull();
+                            if (!known) continue;
+                            side.play(from, other);
+                            if (!useBranches || (code & 0x8000) || std::abs(v) >= 5000 || (goesOn && useBranches == 2)) continue;
+                            if (!side.isChecked(side.SideToMove)) put(side, v, 3, goesOn ? 2 : 1);
                         }
                     }
                     Board x; x.play(b, m); b = x;
                 }
             }
-    });
-    for (auto& t : pool) t.join();
+            if (!write) place[block / 64 + 1] = at;
+        }
+    };
+    for (int pass = 0; pass < 2; pass++)
+    {
+        next = 0;
+        std::vector<std::thread> pool;
+        for (int t = 0; t < threads; t++) pool.emplace_back(read, t, pass == 1);
+        for (auto& t : pool) t.join();
+        if (pass == 0) { std::partial_sum(place.begin(), place.end(), place.begin()); train.resize(place.back()); }
+    }
     const size_t most = (size_t)o.num("max", 1e12);
-    for (auto& p : parts) { train.insert(train.end(), p.begin(), p.end()); std::vector<Position>().swap(p); }
     for (auto& p : held) check.insert(check.end(), p.begin(), p.end());
     if (train.size() > most) { std::mt19937_64 rng(seed); std::shuffle(train.begin(), train.end(), rng); train.resize(most); }
     std::printf("%zu games%s, %.2f M positions to train on, %.2f M to check\n", games.size(), bad ? " (some unreadable)" : "", train.size() / 1e6, check.size() / 1e6);
-    double e = 0; i64 n = 0; for (int t = 0; t < threads; t++) { e += present[t]; n += counted[t]; }
-    if (n) std::printf("the engine's present evaluation: check %.6f (k %.0f, lambda %.2f)\n", e / (double)n, givenK, givenLambda);
+    Errors e; for (auto& p : present) for (int i = 0; i < 3; i++) { e.sum[i] += p.sum[i]; e.n[i] += p.n[i]; }
+    if (const i64 n = e.n[0] + e.n[1] + e.n[2]) std::printf("the engine's present evaluation: check %.6f (k %.0f, lambda %.2f)", (e.sum[0] + e.sum[1] + e.sum[2]) / (double)n, givenK, givenLambda);
+    for (int i = 0; i < 3; i++) if (e.n[i]) std::printf("  %s %.6f (%.2f M)", i == 0 ? "games" : i == 1 ? "branches" : "further on", e.sum[i] / (double)e.n[i], e.n[i] / 1e6);
+    std::printf("\n");
 }
 
 // ---- the network, as the numbers of T slices of COLS neurons
@@ -348,14 +382,14 @@ static bool loadFloat(const std::string& path)
     std::fclose(f);
     return ok;
 }
-// whole numbers for the engine: a neuron counts 255 at most, an output weight is 64 times the trained one
+// whole numbers for the engine: a neuron counts 255 at most, an output weight is 512 times the trained one
 static bool saveNetwork(const std::string& path, double k)
 {
     FILE* f = std::fopen(path.c_str(), "wb"); if (!f) return false;
-    const int shift = 26, head[8] = { 0x314E4243, H, A, O, (int)std::lround(k * (1 << shift) / (255.0 * 255.0 * 64.0)), shift, 0, 0 };
+    const int shift = 26, head[8] = { 0x324E4243, H, A, O, (int)std::lround(k * (1 << shift) / (255.0 * 255.0 * 64.0)), shift, 0, 0 };          // (255 * 255 / 8 * 512)
     std::fwrite(head, 4, 8, f); std::fwrite(g_area, 1, 64, f);
     auto columns = [&](auto get, int rows, double scale) { for (int r = 0; r < rows; r++) for (int t = 0; t < T; t++) { int16_t q[COLS]; const float* w = get(*g_slice[t]) + (size_t)r * COLS; for (int i = 0; i < COLS; i++) q[i] = (int16_t)std::lround(w[i] * scale); std::fwrite(q, 2, COLS, f); } };
-    columns([](Slice& s) { return s.rows[0][0]; }, A * 768, 255); columns([](Slice& s) { return s.bias; }, 1, 255); columns([](Slice& s) { return s.out[0][0]; }, O * 2, 64);
+    columns([](Slice& s) { return s.rows[0][0]; }, A * 768, 255); columns([](Slice& s) { return s.bias; }, 1, 255); columns([](Slice& s) { return s.out[0][0]; }, O * 2, 512);
     int32_t b[O]; for (int i = 0; i < O; i++) b[i] = (int32_t)std::lround(g_outBias[i] * 255.0 * 255.0 * 64.0);
     std::fwrite(b, 4, O, f);
     return std::fclose(f) == 0;
@@ -365,6 +399,14 @@ int main(int argc, char** argv)
 {
     Options o;
     for (int i = 1; i < argc; i++) { const std::string a = argv[i]; const size_t e = a.find('='); if (e == std::string::npos) { std::printf("what is %s?\n", argv[i]); return 1; } o.v[a.substr(0, e)] = a.substr(e + 1); }
+    if (!o.str("convert").empty() && !o.str("out").empty())
+    {
+        initAreas();
+        for (auto& s : g_slice) { s = (Slice*)std::aligned_alloc(64, (sizeof(Slice) + 63) / 64 * 64); std::memset((void*)s, 0, sizeof(Slice)); }
+        if (!loadFloat(o.str("convert"))) { std::printf("can't read %s\n", o.str("convert").c_str()); return 1; }
+        for (auto s : g_slice) for (int a = 0; a < A; a++) for (int f = 0; f < 768; f++) for (int i = 0; i < COLS; i++) s->rows[a][f][i] = s->shared[f][i] + s->own[a][f][i];
+        return saveNetwork(o.str("out") + ".cbn", o.num("k", 163)) ? 0 : 1;
+    }
     if (o.str("files").empty() || o.str("out").empty()) { std::printf("train files=<a.gam,...> out=<name> ...  (see the top of train.cpp)\n"); return 1; }
     initBitboards(); initZobrist(); initAreas();
     if (!Ev::readNetwork(CHESSICAL_NETWORK)) return 1;
@@ -373,6 +415,7 @@ int main(int argc, char** argv)
     if (const char* file = std::getenv("CHESSICAL_STRONG_NET")) if (!Big::load(file)) { std::printf("%s doesn't fit\n", file); return 1; }
 
     std::vector<Position> train, check;
+    g_blend = o.num("blend", 0);
     readGames(o, train, check);
     if (train.size() < 100000) { std::printf("too few positions\n"); return 1; }
     auto lossOfResults = [&](double k) { double e = 0; i64 n = 0; for (size_t i = 0; i < train.size(); i += 1 + train.size() / 400000) if (train[i].result != 3) { const double p = 1 / (1 + std::exp(-train[i].score / k)) - train[i].result * 0.5; e += p * p; n++; } return n ? e / n : 0; };

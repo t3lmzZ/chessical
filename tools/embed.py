@@ -30,7 +30,7 @@ def main():
     source = sys.argv[2] if len(sys.argv) > 2 else os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "chessical.cpp")
     data = open(path, "rb").read()
     magic, hidden, areas, sets, multiplier, shift, _, _ = struct.unpack_from("<8i", data, 0)
-    if magic != 0x314E4243:
+    if magic not in (0x314E4243, 0x324E4243):
         sys.exit(path + " is not a network of strong mode")
     king = list(data[32:96])
     at = 96
@@ -50,7 +50,7 @@ def main():
         bits.append(write_row(row if i < 768 else [x - y for x, y in zip(row, rows[i % 768])]))
     bits.append(write_row(numbers(hidden)))
     for _ in range(sets * 2):
-        bits.append(write_row(numbers(hidden)))
+        bits.append(write_row([v * (8 if magic == 0x314E4243 else 1) for v in numbers(hidden)]))
     biases = struct.unpack_from("<%di" % sets, data, at)
     at += 4 * sets
     if at != len(data):

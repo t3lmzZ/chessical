@@ -319,9 +319,15 @@ using i64 = int64_t;
 #endif
 
 // ---- tunables. They change speed, never a score. Compile-time constants, so the compiler removes what is switched
-// ---- off; built with -DCHESSICAL_TUNE they become variables: UCI "setoption name t_<name> value <n>" (experiments)
+// ---- off; built with -DCHESSICAL_TUNE they become variables: UCI "setoption name t_<name> value <n>" (experiments).
+// ---- -DCHESSICAL_TUNE_PER_THREAD: every thread has its own (tools/selfplay.cpp)
+#if defined(CHESSICAL_TUNE) && defined(CHESSICAL_TUNE_PER_THREAD)
+#define CHESSICAL_TUNE_STORAGE static thread_local
+#else
+#define CHESSICAL_TUNE_STORAGE static
+#endif
 #ifdef CHESSICAL_TUNE
-#define CHESSICAL_TUNABLE static int
+#define CHESSICAL_TUNABLE CHESSICAL_TUNE_STORAGE int
 #else
 #define CHESSICAL_TUNABLE static constexpr int
 #endif
@@ -375,6 +381,7 @@ namespace Tune
     X(NullImprove, 0) X(SingularPv, 100) X(ContBonus, 100) X(CapBonus, 100) X(CapMalus, 100) X(FutCapHist, 0) X(LmpWorse, 0) X(DoubleCap, 0) \
     X(SeeKnight, 320) X(SeeBishop, 330) X(SeeRook, 500) X(SeeQueen, 900) X(GainPawn, 160) X(GainKnight, 400) X(GainBishop, 420) X(GainRook, 580) X(GainQueen, 1130) \
     X(LmpPv, 0) X(BonusHash, 0) X(PriorRefute, 0) X(CapThreat, 0) X(TTAge, 8) X(TTKeep, 3) \
+    X(RootOrder, 0) X(PriorEarly, 0) X(LmpCut, 100) X(LmrInCheck, 0) X(WindowScore, 0) X(CheckSee, 1000) X(SeeQuietHist, 0) X(BonusAlone, 100) X(LmrTTLow, 0) X(LmrGain, 0) \
     X(TimeDiv, 23) X(TimeInc, 79) X(TimeSoft, 77) X(TimeMost, 350) X(TimeEarly, 89) X(TimeStable, 163) X(TimeStep, 18) X(TimeNodes, 176) X(TimeShare, 113) X(TimeFall, 20) X(TimeFallNow, 9)
 #define X(name, value) CHESSICAL_TUNABLE S_##name = value;
     CHESSICAL_STRONG_TUNABLES(X)
@@ -844,6 +851,7 @@ namespace Ev
     CHESSICAL_VECTOR Vec sub(Vec a, Vec b) { return _mm256_sub_epi16(a, b); }
     CHESSICAL_VECTOR Vec clip(Vec a) { return _mm256_min_epi16(_mm256_max_epi16(a, _mm256_setzero_si256()), _mm256_set1_epi16(NetMax)); }
     CHESSICAL_VECTOR Vec weigh(Vec a, Vec w) { return _mm256_madd_epi16(_mm256_mullo_epi16(a, w), a); }     // a * a * w, two of them added up in 32 bits
+    CHESSICAL_VECTOR Vec weighFine(Vec a, Vec w) { return _mm256_madd_epi16(_mm256_srli_epi16(_mm256_mullo_epi16(a, a), 3), w); }     // (a * a >> 3) * w: room for larger weights
     CHESSICAL_VECTOR Vec add32(Vec a, Vec b) { return _mm256_add_epi32(a, b); }
     CHESSICAL_VECTOR Vec zero() { return _mm256_setzero_si256(); }
     CHESSICAL_VECTOR int sum32(Vec v)
@@ -861,6 +869,7 @@ namespace Ev
     CHESSICAL_VECTOR Vec sub(Vec a, Vec b) { return _mm_sub_epi16(a, b); }
     CHESSICAL_VECTOR Vec clip(Vec a) { return _mm_min_epi16(_mm_max_epi16(a, _mm_setzero_si128()), _mm_set1_epi16(NetMax)); }
     CHESSICAL_VECTOR Vec weigh(Vec a, Vec w) { return _mm_madd_epi16(_mm_mullo_epi16(a, w), a); }
+    CHESSICAL_VECTOR Vec weighFine(Vec a, Vec w) { return _mm_madd_epi16(_mm_srli_epi16(_mm_mullo_epi16(a, a), 3), w); }
     CHESSICAL_VECTOR Vec add32(Vec a, Vec b) { return _mm_add_epi32(a, b); }
     CHESSICAL_VECTOR Vec zero() { return _mm_setzero_si128(); }
     CHESSICAL_VECTOR int sum32(Vec a)
@@ -877,6 +886,7 @@ namespace Ev
     CHESSICAL_VECTOR Vec sub(Vec a, Vec b) { return a - b; }
     CHESSICAL_VECTOR Vec clip(Vec a) { return std::clamp(a, 0, NetMax); }
     CHESSICAL_VECTOR Vec weigh(Vec a, Vec w) { return a * w * a; }
+    CHESSICAL_VECTOR Vec weighFine(Vec a, Vec w) { return (a * a >> 3) * w; }
     CHESSICAL_VECTOR Vec add32(Vec a, Vec b) { return a + b; }
     CHESSICAL_VECTOR Vec zero() { return 0; }
     CHESSICAL_VECTOR int sum32(Vec a) { return a; }
@@ -907,25 +917,38 @@ namespace Big
     constexpr int Hidden = CHESSICAL_BIG, Areas = 4, Sets = 8;
     alignas(64) static int16_t Features[Areas][12 * 64][Hidden];     // [area of the own king][own or other side's piece, square][neuron]
     alignas(64) static int16_t Bias[Hidden], Output[Sets][2][Hidden];  // Output: [set][side to move, other side]
-    static int OutputBias[Sets], Multiplier = 0, Shift = 0;           // centipawns = sum * Multiplier >> Shift
+    static int OutputBias[Sets], Multiplier = 0, Shift = 0;           // centipawns = sum * Multiplier >> Shift, sum of (neuron * neuron >> 3) * output weight
     static u8 KingArea[64];                                           // by the king's square seen from its own end, on the files a-d
     static bool ready = false;
 
     inline int outputSet(int pieces) { return std::min((pieces - 2) * Sets / 31, Sets - 1); }
 
-    //"CBN1", neurons, areas, sets, multiplier, shift, 0, 0, the 64 areas, features, bias, output weights, output biases
+    //no sum of the output can leave 32 bits
+    static bool fits()
+    {
+        for (int o = 0; o < Sets; o++)
+        {
+            i64 most = std::abs((i64)OutputBias[o]);
+            for (int side = 0; side < 2; side++) for (int i = 0; i < Hidden; i++) most += (i64)std::abs((int)Output[o][side][i]) * (Ev::NetMax * Ev::NetMax >> 3);
+            if (most > INT_MAX) return false;
+        }
+        return true;
+    }
+
+    //"CBN2", neurons, areas, sets, multiplier, shift, 0, 0, the 64 areas, features, bias, output weights (in 512ths), output biases
+    //("CBN1": the output weights are in 64ths. That cost about as much as half of the training games were worth)
     static bool load(const char* path)
     {
         FILE* f = std::fopen(path, "rb");
         if (!f) return false;
         int head[8] = {};
         const size_t rows = Areas * 768 * Hidden, outs = Sets * 2 * Hidden;
-        bool ok = std::fread(head, 4, 8, f) == 8 && head[0] == 0x314E4243 && head[1] == Hidden && head[2] == Areas && head[3] == Sets && std::fread(KingArea, 1, 64, f) == 64 &&
+        bool ok = std::fread(head, 4, 8, f) == 8 && (head[0] == 0x314E4243 || head[0] == 0x324E4243) && head[1] == Hidden && head[2] == Areas && head[3] == Sets && std::fread(KingArea, 1, 64, f) == 64 &&
                   std::fread(Features, 2, rows, f) == rows && std::fread(Bias, 2, Hidden, f) == Hidden && std::fread(Output, 2, outs, f) == outs && std::fread(OutputBias, 4, Sets, f) == Sets;
         std::fclose(f);
-        for (size_t i = 0; ok && i < outs; i++) ok = std::abs((int)(&Output[0][0][0])[i]) <= Ev::MaxOutput;    // (a weight times a neuron has to fit into 16 bits)
+        if (head[0] == 0x314E4243) for (size_t i = 0; ok && i < outs; i++) (&Output[0][0][0])[i] *= 8;
         Multiplier = head[4]; Shift = head[5];
-        return ready = ok;
+        return ready = ok && fits();
     }
 
     //reads the network from the text at the end of this file, in the format of Ev::readNetwork. The rows of the areas after the
@@ -972,14 +995,14 @@ namespace Big
         int half[2 * Sets];
         row([&](int i, int v) { half[i] = v; }, 2 * Sets);
         for (int i = 0; i < Sets; i++) OutputBias[i] = half[2 * i] * 65536 + half[2 * i + 1] + 32768;
-        return ready = true;
+        return ready = fits();
     }
 
     inline int evaluate(const int16_t* us, const int16_t* them, int set)
     {
         Ev::Vec s = Ev::zero();
         for (int i = 0; i < Hidden; i += Ev::Lanes)
-            s = Ev::add32(s, Ev::add32(Ev::weigh(Ev::clip(Ev::load(us + i)), Ev::load(Output[set][0] + i)), Ev::weigh(Ev::clip(Ev::load(them + i)), Ev::load(Output[set][1] + i))));
+            s = Ev::add32(s, Ev::add32(Ev::weighFine(Ev::clip(Ev::load(us + i)), Ev::load(Output[set][0] + i)), Ev::weighFine(Ev::clip(Ev::load(them + i)), Ev::load(Output[set][1] + i))));
         return (int)std::clamp<i64>((i64)(Ev::sum32(s) + OutputBias[set]) * Multiplier >> Shift, -Ev::MaxEval, Ev::MaxEval);
     }
     //n = from + a - b (- c)
@@ -3468,7 +3491,7 @@ public:
         static constexpr int NO_PIECE = 768, HIST_MAX = 16384, CORR_SIZE = 1 << 14, CORR_MAX = 1024, PAWN_SIZE = 512;
         struct Ply
         {
-            int eval = 0, halfmoves = 0, cont = NO_PIECE, pvLength = 0, cutoffs = 0, reduced = 0;
+            int eval = 0, halfmoves = 0, cont = NO_PIECE, pvLength = 0, cutoffs = 0, reduced = 0, number = 0;     // number: of the move being searched
             int judged = -32768;                // the evaluation, if the node before has asked for it already (else TT::NO_EVAL)
             int cameHistory = 0;                // the history of the move that led here
             bool ttPv = false, inCheck = false;
@@ -3506,6 +3529,7 @@ public:
 #ifdef CHESSICAL_TUNE
         const int see[8] = { 0, 100, Tune::S_SeeKnight, Tune::S_SeeBishop, Tune::S_SeeRook, Tune::S_SeeQueen, 0, 0 }, gain[8] = { 0, Tune::S_GainPawn, Tune::S_GainKnight, Tune::S_GainBishop, Tune::S_GainRook, Tune::S_GainQueen, 0, 0 };
         for (int i = 0; i < 8; i++) { SeeValue[i] = see[i]; MostGain[i] = gain[i]; }
+        chooseReductions();
 #endif
         if (!strongState) strongState = std::make_unique<Strong>();
         Strong& S = *strongState;
@@ -3528,6 +3552,8 @@ public:
             positions[0].refreshBig(*bigCache);
         }
     }
+    //the next search belongs to another game: nothing learned so far counts
+    void forgetGame() { if (strongState) strongState->game = ~0ULL; }
     //the search was stopped in the middle of an iteration: a move that had already proven better, or none
     Move unfinishedBest() const { return selective ? strongState->rootBest : Move(); }
 
@@ -3552,18 +3578,31 @@ private:
         return value;
     }
 
+    static void fillReductions(u8 (*r)[64])
+    {
+        for (int i = 0; i < 64; i++) for (int j = 0; j < 64; j++) r[i][j] = i && j ? (u8)(16 * (Tune::S_LmrBase / 100.0 + std::log(i) * std::log(j) * 100.0 / Tune::S_LmrDiv)) : 0;
+    }
+#ifdef CHESSICAL_TUNE
+    struct Reductions { int base, div; u8 r[64][64]; };
+    CHESSICAL_TUNE_STORAGE inline Reductions reductions[2] = {};        // (two sets of numbers may take turns)
+    CHESSICAL_TUNE_STORAGE inline int reductionsNow = 0;
+    static void chooseReductions()
+    {
+        const auto fits = [](int i) { return reductions[i].base == Tune::S_LmrBase && reductions[i].div == Tune::S_LmrDiv; };
+        if (fits(reductionsNow)) return;
+        const int other = reductionsNow ^ 1;
+        if (!fits(other)) { fillReductions(reductions[other].r); reductions[other].base = Tune::S_LmrBase; reductions[other].div = Tune::S_LmrDiv; }
+        reductionsNow = other;
+    }
+    static inline int reduction(int d, int n) { return reductions[reductionsNow].r[std::min(d, 63)][std::min(n, 63)]; }       // in 16ths of a ply
+#else
     static int reduction(int d, int n)
     {
-        struct Table { u8 r[64][64]; Table() { for (int i = 0; i < 64; i++) for (int j = 0; j < 64; j++)
-            r[i][j] = i && j ? (u8)(16 * (Tune::S_LmrBase / 100.0 + std::log(i) * std::log(j) * 100.0 / Tune::S_LmrDiv)) : 0; } };
-#ifdef CHESSICAL_TUNE
-        static Table t; static int base = Tune::S_LmrBase, div = Tune::S_LmrDiv;
-        if (base != Tune::S_LmrBase || div != Tune::S_LmrDiv) { base = Tune::S_LmrBase; div = Tune::S_LmrDiv; t = Table(); }
-#else
+        struct Table { u8 r[64][64]; Table() { fillReductions(r); } };
         static const Table t;
-#endif
         return t.r[std::min(d, 63)][std::min(n, 63)];       // in 16ths of a ply
     }
+#endif
     static inline int pieceTo(const Move& m) { return ((m.flags & P::ColorMask) == P::White ? 0 : 384) + ((((m.flags & P::TypeMask) >> 2) - 1) << 6) + m.to; }
     static inline void learn(int16_t& h, int bonus, int max) { h = (int16_t)(h + bonus - h * std::abs(bonus) / max); }
     //What the histories and corrections know a position by: numbers made from its pawns, its minor pieces and kings, and all
@@ -3927,6 +3966,8 @@ private:
         if (hit && !pv && tt.depth >= d && here.halfmoves < 90 && TT::cuts(tt.type, tt.score, alpha, beta) && (d > Tune::S_TTCutDepth || !Tune::S_TTCutNode || cutNode == (tt.score >= beta)))
         {
             if (tt.score >= beta && !bm.isNull() && bm.isQuiet() && Tune::S_TTHist) { findThreats(current, here); setKeys(ply); learnQuiet(ply, bm, bonusFor(d) * Tune::S_TTHist / 100); }
+            //one of the first quiet moves before this position is refuted: it isn't as good as it looked
+            if (Tune::S_PriorEarly && tt.score >= beta && ply > 0 && !previous.isNull() && previous.isQuiet() && S.ply[ply - 1].number <= 3) learnContinuation(ply - 1, previous, -malusFor(d) * Tune::S_PriorEarly / 100);
             return tt.score;
         }
         setKeys(ply);
@@ -3941,7 +3982,7 @@ private:
         S.ply[ply + 1].killers[0] = S.ply[ply + 1].killers[1] = Move();
         S.ply[ply + 2].cutoffs = 0;
         int correction = 0, eval = 0, raw = TT::NO_EVAL;
-        bool improving = false, worsening = false;
+        bool improving = false, worsening = false; int gained = 0;       // gained: the evaluation against that of two plies before
         here.inCheck = inCheck;
         if (inCheck) here.eval = NO_EVAL;
         else
@@ -3957,6 +3998,7 @@ private:
             if (hit && TT::cuts(tt.type, tt.score, eval, eval + 1) && !Ev::isCheckmate(tt.score)) eval = tt.score;
             const int before = ply >= 2 && S.ply[ply - 2].eval != NO_EVAL ? S.ply[ply - 2].eval : ply >= 4 ? S.ply[ply - 4].eval : NO_EVAL;
             improving = before != NO_EVAL && here.eval > before + Tune::S_ImproveBy;
+            if (before != NO_EVAL) gained = std::clamp(here.eval - before, -200, 200);
             if (ply > 0 && S.ply[ply - 1].eval != NO_EVAL)
             {
                 worsening = here.eval > Tune::S_Worse - S.ply[ply - 1].eval;                        // the opponent's last move made it worse for them
@@ -4120,14 +4162,14 @@ private:
                 const int lmrDepth = std::max(0, d - (reduction(d, count + 1) - history * 16 / Tune::S_HistDiv2) / 16);
                 if (quiet)
                 {
-                    if (count >= (Tune::S_LmpBase + d * d * Tune::S_LmpDepth / 16) * (improving ? 100 : Tune::S_LmpNot) / 100 - (worsening ? Tune::S_LmpWorse : 0) + (pv ? Tune::S_LmpPv : 0)) skipQuiets = true;
+                    if (count >= (Tune::S_LmpBase + d * d * Tune::S_LmpDepth / 16) * (improving ? 100 : Tune::S_LmpNot) / 100 * (cutNode ? Tune::S_LmpCut : 100) / 100 - (worsening ? Tune::S_LmpWorse : 0) + (pv ? Tune::S_LmpPv : 0)) skipQuiets = true;
                     if (!inCheck && noCheck && lmrDepth <= Tune::S_FutDepth)
                     {
                         const int reach = here.eval + Tune::S_FutBase + Tune::S_Fut * lmrDepth + history * Tune::S_FutHist / 4096 + (best < here.eval - 20 ? Tune::S_FutLow : 0);
                         if (reach <= alpha) { if (Tune::S_FutSoft) best = std::max(best, reach); skipQuiets = true; continue; }     // (it might reach that much)
                     }
                     if (lmrDepth <= Tune::S_HistDepth && history < -Tune::S_HistPrune * d) continue;
-                    if (m.flags < 32 && lmrDepth <= Tune::S_SeeDepth && !seeAtLeast(current, m, -Tune::S_SeeQuiet * lmrDepth * lmrDepth)) continue;
+                    if (m.flags < 32 && lmrDepth <= Tune::S_SeeDepth && !seeAtLeast(current, m, -Tune::S_SeeQuiet * lmrDepth * lmrDepth - history * Tune::S_SeeQuietHist / 4096)) continue;
                 }
                 else
                 {
@@ -4157,6 +4199,7 @@ private:
             nxt.Safe = noCheck;
             count++;
             strongPlayed(ply, m);
+            here.number = count;
             S.ply[ply + 1].cameHistory = history;
             //its table entry was only just requested: meanwhile the neurons, which are needed for most positions sooner or later
             if (Big::ready && nxt.ZobristHash != requested) computeBig(ply + 1);
@@ -4177,6 +4220,9 @@ private:
                 if (quiet) { const u64 t = here.lesser[std::clamp(((m.flags & P::TypeMask) >> 2) - 3, 0, 2)]; r += (int)((t >> m.to) & 1) * Tune::S_LmrInto - (int)((t >> m.from) & 1) * Tune::S_LmrEscape; }
                 if (!inCheck) r += std::clamp(alpha - here.eval, -200, 400) * Tune::S_LmrBelow / 100;
                 if (worsening) r += Tune::S_LmrWorse;
+                if (inCheck) r += Tune::S_LmrInCheck;
+                if (hit && tt.type == TT::LessOrEqual && tt.score <= alpha) r += Tune::S_LmrTTLow;
+                r -= gained * Tune::S_LmrGain / 100;
                 r += singularMove * Tune::S_LmrSingular + raised * Tune::S_LmrRaised;
                 if (!improving) r += Tune::S_LmrImprove;
                 if (ttCapture) r += Tune::S_LmrTTCap;
@@ -4220,7 +4266,7 @@ private:
                         {
                             if (here.killers[0] != m) { here.killers[1] = here.killers[0]; here.killers[0] = m; }
                             if (ply > 0) S.counter[S.ply[ply - 1].cont] = m;
-                            learnQuiet(ply, m, bonus);
+                            learnQuiet(ply, m, triedQuiets ? bonus : bonus * Tune::S_BonusAlone / 100);
                             for (int i = 0; i < triedQuiets; i++) learnQuiet(ply, quietsTried[i], Tune::S_MalusIndex ? -malus * 64 / (64 + Tune::S_MalusIndex * i) : -malus);
                         }
                         else
@@ -4274,7 +4320,8 @@ private:
             int s = rows.score(q);
             if (q == here.killers[0]) s += Tune::S_OrderKiller * 100; else if (q == here.killers[1]) s += Tune::S_OrderKiller2 * 100; else if (q == counterMove) s += Tune::S_OrderCounter * 100;
             if (q.flags >= P::KnightPromotion && q.flags < P::CastleShort) s += (q.flags & 0xE0) == 160 ? 200000 : -200000;
-            if ((ci.checkSquares[type] >> q.to) & 1) s += Tune::S_OrderCheck * 100;
+            if (((ci.checkSquares[type] >> q.to) & 1) && (Tune::S_CheckSee >= 1000 || seeAtLeast(positions[ply], q, -Tune::S_CheckSee))) s += Tune::S_OrderCheck * 100;
+            if (Tune::S_RootOrder && ply == 0) s += (int)(rootNodes[q.from * 64 + q.to] * 10000 * Tune::S_RootOrder / std::max<i64>(1, nodes));     // (a move that took long to refute)
             if (Tune::S_LowPly && ply < 4) s += strongState->low[ply][q.from * 64 + q.to] * Tune::S_LowPly / 16;
             if (type >= 2 && type <= 5)
             {
@@ -4288,7 +4335,7 @@ private:
 
     static constexpr int NO_EVAL = 1 << 20;
 #ifdef CHESSICAL_TUNE
-    static inline int SeeValue[8] = {}, MostGain[8] = {};           // (set by makeSelective)
+    CHESSICAL_TUNE_STORAGE inline int SeeValue[8] = {}, MostGain[8] = {};           // (set by makeSelective)
 #else
     static constexpr int SeeValue[8] = { 0, 100, Tune::S_SeeKnight, Tune::S_SeeBishop, Tune::S_SeeRook, Tune::S_SeeQueen, 0, 0 };
     static constexpr int MostGain[8] = { 0, Tune::S_GainPawn, Tune::S_GainKnight, Tune::S_GainBishop, Tune::S_GainRook, Tune::S_GainQueen, 0, 0 };      // what taking a piece can add to the evaluation, on a good day
@@ -4307,7 +4354,7 @@ private:
         S.rootBest = Move();
         if (depth == 1) std::fill(std::begin(rootNodes), std::end(rootNodes), 0);
         const int last = positions[0].SideToMove * score;
-        int alpha = MIN_ALPHA, beta = MAX_BETA, delta = Tune::S_Window, s, d = depth;
+        int alpha = MIN_ALPHA, beta = MAX_BETA, delta = Tune::S_Window + std::min(last * last / 25000, 100) * Tune::S_WindowScore / 10, s, d = depth;
         if (depth >= 5 && !Ev::isCheckmate(last)) { alpha = std::max(MIN_ALPHA, last - delta); beta = std::min(MAX_BETA, last + delta); }
         while (true)
         {
@@ -4673,7 +4720,6 @@ private:
     std::condition_variable mainStart, mainIdle;
     bool searching = false, mainQuit = false;
     i64 searchNodes = INT64_MAX;          // node limit of the current search
-    i64 softNodes = 0;                    // experiments, as in tools/selfplay.cpp: the iteration that reaches this many is finished
 
     void mainWorker()
     {
@@ -4834,7 +4880,7 @@ private:
             if (Tune::S_SoftNodes && softNodes && time.mode() == TimeControl::Unlimited)
             {
                 const bool noisy = !best.isQuiet() || (best.flags >= P::KnightPromotion && best.flags < P::CastleShort) || board.isChecked(board.SideToMove);
-                if (mainSearch->nodes >= (noisy ? softNodes / 4 : softNodes)) break;
+                if (mainSearch->nodes >= (noisy ? softNodes / 4 : Tune::S_SoftNodes > 1 ? (i64)(softNodes * worth(mainSearch->score)) : softNodes)) break;
             }
             if (!(strong ? time.selectiveDeeper(mainSearch->depth, timeFactor()) : time.canSearchDeeper(mainSearch->depth)) || decided()) break;
             mainSearch->searchDeeper(kill);
@@ -4857,6 +4903,13 @@ private:
         uciWrite("bestmove " + moveName(best));
         stopAllHelpers();       // the next search uses their search states
     }
+
+    i64 softNodes = 0;                    // experiments, as in tools/selfplay.cpp: the iteration that reaches this many is finished
+public:
+    //training games: the share of the nodes a position deserves (1 .. 1/4). The farther its score is from even, the less a more
+    //exact one would tell the network, which learns chances to win
+    static double worth(int score) { const double p = 1 / (1 + std::exp(-score / 163.0)); return std::max(0.25, 4 * p * (1 - p)); }
+private:
 
     //the selective search on a game clock: less time when the best move is clear, more when it isn't or when the score falls
     double timeFactor()
@@ -5337,7 +5390,7 @@ namespace Check
                 for (int sq = 0; sq < 64; sq++)
                     if (const int piece = b.getPiece(sq)) n += Big::Features[area][((piece & P::ColorMask) == P::White) == (side == 0) ? ((piece >> 2) - 1) * 64 + (sq ^ turn) : 384 + ((piece >> 2) - 1) * 64 + (sq ^ turn)][i];
                 n = std::clamp(n, 0, 255);
-                out += (i64)n * n * Big::Output[set][side == us ? 0 : 1][i];
+                out += (i64)(n * n >> 3) * Big::Output[set][side == us ? 0 : 1][i];
             }
         }
         check(Evaluations, value == (int)std::clamp<i64>(out * Big::Multiplier >> Big::Shift, -Ev::MaxEval, Ev::MaxEval), "strong mode's evaluation", b);
@@ -21345,54 +21398,81 @@ extern const char CHESSICAL_STRONG_NETWORK[] =
 "OThOSmgXan4WEVnVqnkQnSRJwTfOa8Lx-aIDBIcOgPbFT0luBzvUeH5aw1SV0rnwArGTrfA7HuPbGf9AI-+HwsKrOUPncQpjkL+QVqVliEcq5CvSDtzACAXQwgWfreXYwhIfhStR6VQ1qWogG9Lc+J"
 "nYlqlloeVhRLSW0w9IxA-rYGRZ6-C8bI2K0C4BtKyj7A3crPTyQBwGhs6B5jHGvXEm60TAmKbWZks2MhDA5ukxoAuyD9DemBgzviwoFaLtC4OBmPfzgk-QldSlUvdThmkN4HYrQoXlYU6opnqxmKGx"
 "FAVmAeWADC1AdAf4KV2EaZp+Jocb0oaBXrnpKBFYHewKVLC3edC7EbKkZzwGdzrobWB8ATQ5XOkPTr1G5kYh3A58BHlfIucNjwNiJjWhK16yLrcfpSuRhRKp0ESlgCeQP8jzly4WVY6FQc3OCnTpwc"
-"Tq9xzUsa0xRaV0F-xYqSfImXIVLVgPG3I17U2JDxc4yNcG5efITxHv1+TC08YOIm8aXhOcr51D0zCtNSUspUoGKakKda3MC9VlmYmOYMOs7BZKaFYGh-7HAJzjCSW08Z8WgGeI-CA6e6QnQjKVC2kZ"
-"VlB36Zi-Fs-rYExexIhSlE41Ouv+WBV3kcODQ0aJDhPDSqwxy9-nGsZjAGZXnGPjKXKM9pzD7eTryyW4T04Qo2AYcY1YhnMpZGRw4MYzxkD4---4AAWw0eUykKLCIstSbdv54vhGXCUrCz3b8ozlHZ"
-"B5QQusBq4oulv--6IxzfHmkEtRYxk0RODK967+U4LpHpn-wWzmrPAov6b083abximO26Ik6r5rh2X5iadrZxqeNfMszl90erwaFoFBFbCF5wCEJs7f76M+0JJkumFv+TDSMOCisntOh2qdMuugzqEB"
-"l2wbG2scL-7f-1lYpLOGsIRNvvylh+sKyI8o5STT7Z2yd6ommlK4s8o2h-iBYxO8GJI48rxzSmGbRnAbz4iXE0XJp9HKnEYQCXNb6GTjpTEbquZ3GK--EDCVKOr479qaO9tNg+qhX6A8jGAvMNYoFJ"
-"xlTn2Smy8v+mIDlK5jEIvJIULDp-Oo9OFWfc34qwhfC87SfLH2-tTCUkiEUhC3KXlGPeltbMHx85S44lgFM95vGoX5QobplR3qiNHeMEtSI02---wAApRrAdDcBgckjLII5P---LwlWk9VepPLJ-nK"
-"k6YmvU3Hs5YQQ8Ma--4ubWhp0Fzu8JQieDIppLaXb1kbY055f8WnCSHCK-gnfavhBYSlALddBM7ZQ-2hGRf-pBj53+1sGyp-yHJn-yGGkIu9Yg5s945Scneiwf--wzWHF3e6Xrf-VWvaPNhhGFaOk5"
-"NG-bEG+QqUet12jpKen-X-9niU4Uns70Zf05zj+EbKrayziuPnhW8oYEdc54WVpyq--+RnkybLEzb9NdOWh3vktJKWFORDyQ21enjAX5M8xj0bhicJPOLSlSmEJWkTRvbqG8qWypnHGmA74xXJ+08K"
-"c8oRWlreFFVpU4v4cTN4V52lhnOFMIQhg6zzevH--BY37wWVqYWlnaln7bCrVy9+c8a2lKlIxV863ylpWdL1hp8J3yF9YRhSEoSG2Zzklc6yDahxhala41ypOP-8oyWmbWlZ0iuEQLCdP9ec8HhytK"
-"kZTjO040cJJkaWnAc4xZcMv--2pKONc1a1u1lisLa1nALrjN9N8p4Tav8I4TPSU8qVjJaZxa9YzV+ghKiuGKZfZPmrg3D51jPnn-1tV8P5lXOcpWlKsrRptSeNHhStHb-30hXhSUsM7ZcNJTtOXZ5x"
-"tHgeEaTnbDPpC85wm1sJHlWJTl+NifJ54Y2lF5a6SpO08JToSWhp-hmlneOENMLa3ktoyT-1JsXbellKfXyqtaUaspztWc-N27vRdKRoUqTK0MrdYxyQq1McVbVpadbViSqRtQakrhlfIyJLYIqDCW"
-"StyV3JOwyVtpapSWnqRfmIZB4tDVpkgSt6SnahTolOyfjIibUlR2pbC+BbWsljIpcEOTMyiB52raxhINTIIUzugbApL9rongNMdR1pWs4oYiOaN1zoQyrYo7WudEiFsDvrUsh4itWlQVGegAZTL-+z"
-"Y5rFzvOti2KMljDuCU8ZhtYUkimHie-+1qWUQTEOtdLVMMlNjmFE42hCo5mshcl3ahrBQpZCvqUdCYlDigQ5xLSEOljkUDbKP6nMCWv5ImOqk-zNYxv7BusMlLWrcl6nvWyRajpctCf-RCl1KTvfI2"
-"GOM6mwNxocp8D0LQ1TllknWrUwrCracj4FAcvqaJ0KGQuatTF3SpSxrHtc0Z1rh6YCtchjTva+Zy0JQkf-mKWAhdTWkGr1WuxOWk7EuYmByuRB8SEoraqEBVqC9LT3KctGKSlqlKU5joGKGJ8LKSXo"
-"dBIxqWsmHG94Kl5jxOtmU1anSamDSxklqbNpxJM2WCSR61OgUo0TTthSuP8A0vwmWhzIGKldA4+CJBUPVjrXGuZjFQQvO2dq4lKWlzWqdQt7jnjUsbFKYE7IwNQyGWGQk0Q1qY5bXrkc1voaw7p2QQ"
-"QJQk7FkLEuD47VsOqhzkLUsq0Na5IVHckkB0HWtbFuN+hTEvhhApTNDDpOpVLWoO1drTwTyPoaRMSYHimcuKS9KAsalC3pSdOwhWMOdb1Se5mM6yGq7Xwrtb8MDUzeNUNYEKkYpqGNZigW9SVQNQln"
-"2sQupSmOeSCRjGuWTEkDZE4DwNU07Il4FPjWh6nSKIw5xNNTEVbmrgXMxKTSzMV0QNYxbGBgVN7HmgSlLlUMZK9SXJMj6UMhSjHE5Jk7dDTnYgzYFrY9q+FLMq1FkUdRkKaaBTIr2pkRK1KgStqVrW"
-"9a0BdMmguQ7Y52uVAuOR1TAvVlQttzUwMSuG9bHNau5VPYgKkxYm0vggXC9KTxwMgiYzF85lRajqK1b2rgXC1ksJ2LcvBkdUyVb0wyQGm4HMlStzHwKSm10jTImS4jVreJC5BQHXBignLLCxx0tgdE"
-"iFsUnTA1C5lwvWo7FPcU07H--o2QLUmN61sKohjugWoiSNUOFB1MY5MjS-WtbJppArOu1qkISXJBAdSndRlQ0PdPAVVKnxBjWyOHzKOhalJdIpjlaRqSl0UECX6W+p0BR3-ikkguZ-ohUyP+pMmAJ1"
-"yvW47YG0wsiSxL4DsX-7FpZadL2wFa9a3LgPnUR0rqUNYliEnZWtnE4sB3tSFaGAYfkhVA+BkKqWscmiFaa3uW1TUha1-W5LYGKWmdLaHNYtBT-+hb4DJ7o2oOj8GN2RDTnZC5i4HM8il6GHJalSxn"
-"aorVpXYxi0UpaWsY5TmOkcw5nvY1GFTpJkLO10yXvhNiXmTE62pjVqZJwMO0jrJzzdZyJU2N1ETUudEphpI0wvW2X3HhfehaGMYxUbnOTkcoqmibW2VcjmKgha2Otq5mOel0LWKct7jpjYtLmIctsU"
-"qGqgfTDMaSA7WKiStp5GPj0LYdlLGOclCTuWZMC4PhwrYlkkDlJYsJkNayEqkwLRElhwpSxbC6GOS2N5FMNuctKWMlW1C1nytO6V0NkallXFCaSA8EWlpjMalSYWrOvgQlikvjaqb6HYytQizwxwtr"
-"T53HPJ41NtMpkjmPYqF2aB7VJZA0y3faZTbFOc5o4IlMjY0uRKmzNyLctDQsgXgUudqnsZIpCjpG808DYVNS5tUCUslgYj2QPY5amJcqT3LFIlJYFTMVKtTWJMb4WOhSrXM56F8uiFYXKU2RZ1NWvt"
-"SrKtRYjJUpDFogYqTC08yJa5TlretLWxrawcES4D6krppWpUDY7GVOLOrOprcELXMSmHO1kBWvmVH4kFYmDE2mF0D3wpWmWR0USmYvjRBBoOpLVrauBr3srWlS3BZmgsVC1q4aIHUdDmUrbEx8SlpX"
-"BE0iJkuMtqWsc+grkwwZoIzytVAs8LmQGjXFVWx6l0Le9qCsU2A7o1N-+jggWpccK2sSoBTwOXIhJnsS9CVCUxMSTXraqKaQaVjytgUpZcTHHcpHYpD5mupmSwDIZCvWp7-U44VsYlkzHKVwnYlLpr"
-"HJfnf3QQJLf+CaCC5X+BqGQ-4DwajpXK1rjrihtfFAliXwHY3-0FW61K4WsE151xJkFnYl0sF6nsSwSSsrazgceBLWnOlDCOPyNkiW5TVVvdAuhrS53xLapazNS-wsK1yjNTOk9DHwLUc--ke+BCfV"
-"KtyUfRji0Cek7I4FJgcz2KXoYk051LOdrDvWduBioUYw61sY5TnOkU5ZltUdGVDpqEJSl0yyPejQnMmBldDGrUqLiclIGaIUyda0JUsLIInrYyJTkTQpjats-mPC21CUMYxSnuc5OZiDsWUONs63OY"
-"qCFr4b1rocyE7oVqY5q1HXGxaWOUw75J1JRE+t8iJIjvYqBaVhkY+EqWJRWxzGJQk6kqWpruPCtSVRRMYlS0OQ9rIzsTAtUSWJUlZnsOpTEtnehjC8DmpS5kqVqa0uda3RsbY8yxLiaiJiXQaWkco6"
-"1JelJ18CkoYl8q2UfY607VKs743tvP42FTFvQ+1SlUOY1DI4s0D3oWqBplq+EyF0MY6BaYHMdGpqcjYHxJ1NgahoFMTicudbFsVEpjEpKsVLpYUNW5uJyWslUw3uc1DjmY1ypPUssB1pgZEpU63Nct"
-"Cve50JVb5FNQvfmjeSBSGyNSp7V9q1Y1oPIZKlKY1TmKiytXEiWqY5a3rW9caWuGyRLD7DtrpShjFx1BoYmtWdjW3Paxi0v2tgYBscCo-Ao6juM2OOBzWxpWeWJ0kSnYPWqCLElR2tWlbmte69Z2NY"
-"gW6C5i1tW2p0EnU5la1yIfEpK0wOWZUiXIW1K0RQ0FYeOLNBCmV7Ilpe5TBRtkmUxqk1Le1qjqUliXLcv826BLEvetqjqS1MTF0ISh7EwoWoamHkSoaVsgoiOtZtbYFKafApyXMNzIU2RLK5CuGyGJ"
-"LVsa3scM6TKSqZTFK40sOl01zlw6W7oIlnt+yZzsRv6EkY-5jxalpTK1birkjxvggOw74DsT-2FSylrYXsQ1aWwJkVndC57MrHuSwCRstezYxLlrWlLVMQwvE2qRLlNVheyJNC2l4WwFagq2NS-wuE"
-"tTFPXGlNTIXLYlP-U18Bk+6VLko9mOTEF6TsliUuKBnqYnQw6KzqSdL3Ja1LczHPRSkrWxkDHOZIRS0JWoqs6HTSGOc7olshejQvEmBFNzGrUqLgck5Wanng5UoSpaHMgetjIkORRCl71tnUeNs6jo"
-"YxhkQugYnMox2LWbGmlrnKVFC1rbVrsYyFLoUqYxrWJS9SVscxhWxTqWqKGt8jJnJapUC0rFIprQJctU7oGMSo6VFQtD2S41qSpkSmJQlhkNWiVLFqaiBrDuWkz1HKpi2xvQpS+CBaUsVKlaIWiynO"
-"6VRaHhSRMC1QKSx2V5JFAWpMKVnTuQlTjvnWqr8DFlWp1XTO1t5+tRFxHQ+timUMY0yIZNTmtItDmqSragy7GOdAtLmMZKpq8i6GwJ0Lgah5lKTgculKlqNAhzFpOkU8Eb0NTA3I5K2Uicj4oGigWR"
-"i3Kk9TTxJWmBDDOnW5LkqVtcxo1b4lLUnTmlaZzELka1TWr51qxrQdyEqQpjWOYqLO1akSlDGLbCtrVxjWw6oEoTuK2uU5lKbHQmZybXYVPXZG1jEpfre5RGxsRD1KSo7ltbC5y2wnWeeKCSJjqnok"
-"gxLUda1hTA172YUnY1zB8TMDGrWl9TnO5HMtW2ZT4lLSuCBaFRJUpbVpJA+ZLEwxZInrlWpyUvcxg4VxRIY1i5lvatR0MSo7AOXNwQJYlcKVsOpZTwMLQpKluO9TUJYw8i0GStkEkRzpVpe5SljwMY"
-"mBgeAyGzHJPIRi1NgS1Klt4oBwnApKpEMUrhOpK0TWMS-auZkC00-NQ52A35Ejc8yYtC0rnWtxUzR5XugGw7YEqP9hyuta171IatK4kxOzsngezKprDuKkarXs3MO5J1nW9SkMHzNkgSxT1ZWsgTUV"
-"pedrgNUNbGph8MBHsYh52lXUx7GsSn4GrYJPqjOxKPRjmsLCsqpYGJiczyMTmUdEp1LOlrFrWduZjEnBnnWksJSpLIpRk85HT4wpwyZYrS1aY4y+Ee0bFz6UnWEsPpabvT6TfD5xk8p6UtTGtKYQtD"
-"bOOtZzukc74ydrUkML2wpP4QF6RrL4z3rhhCGWdbz8az6SpjGmMYUpWcovWUXpSUjnhvScsM+N8LcKPOUsKrGGkJzjOEZa2pSkaLGBtMMaD4zlOUspUjKMhhWcNY0jKcMJ0ek3heCpC0a61lCGf0wj"
-"OdJbxq2NS8xW2sC4Ym6vadMIRpTrdOFGnJ8Xi8fpB5We+s5cv-5Uis5YcPvxnXu+smrgsr70pLhK04Njl8sK1KMqThFqwKPCVrWm9JUprKc-Se17R8I0q1YUk-az7zhVktC1JvFU3y1vK75T9rRrLn"
-"C0v-hhMMotRaU0-0rHaM3wayU1rZ5RlYZSmlPjlC8I7+m8ZWhCOk5yrWP5xt4xo8IRlCVKypaWHvONDirUtOOM4znmM5PDCLT-BZ884tSE79I7YT507yqfTOtLPG-re0IV3hDH8JTg9sa41wynO8Zv"
-"rpblalrHDTLlOT1nFo2retvNypWln-wt2pesY37Wtb9LW6xrpKuUnjPC0WhhGjTjOKZV2jSOOnlhOu85UjG+EJRxjhY6RtHadZzlNpRaNkyjD9MI0jHGM6RpNFwk-CkYTo+MqyjST5OwRrK2mE3fT1"
-"vKUon0pZ8LH8Caezhx0aByraNXlOfwwPWK0jDSFJQ+sYRrDblSePxnlDCs+P-bpDDwb9Iva6xw8ozjrOdFfTP1vTAaPOkaHo5051rnWUJxnPKOVvWWtry7ynZaPM4c7w-Kz2M3edaQlI-7X4YRwlnL"
-"1rTB+j1f+N7BjI6tON-62a9KQu9zj0tjKco1GM5HP-lmuEYfl58OUbxeGtqTwtL-ClfaU4TeU3edozm8-SlJmjPW8mtJJSoUIwO8ht84S2ygs3g2Mqzl6T8I2Dn6WneEsPlaYvT6G+WM6PKPSkGxnK"
-"FoYQ01jvOc42ri7yWFJQqk6UtP4UrGUTo8d74YDS153XnWfalLvS7tClZwnGNIjKUJLO29pytnrc8OEnrKGU1eXCD3KMHSOELUjQ3QYTCMG41lOBaUo9J2Vqu2caRhNsJ5PSsYXZQhYZ3jAm7+2U3j"
-"KGMZpOqebLTOEOWaqEaTlk0aS86twpJYLd5qfyZZYLXWcNP-woZ3lTl8d4z6usITsMMc6WLaFKwhfT4YVmsZUeDiMgWMKNaMaQpTGk4+UaY2fyrK6ThSEellKLXQaStaauKdcFrK8bR+lp1h3a1P-l"
-"Rz0dMFpLT+1Y7PNcEyKGNaPSbWMoTlLvol5TD03eVkk+kXpWs-jGnONInCLSlC8KUhb3q6GrtbKL3qE43GcnbKJV-Q477u1IO-g+Uo8aeMqjy3vTB44+d7I0cybPhSsHpxrGOFozrGr58Mu1KWhW21"
-"IRhGbvktJzrbzja06FGlOkrzSde0sE-K1O865QrlJ3rhZ4StGgxnF0wnwjaN8umC33jK0VxwhCOrysNI0dqvWMppJ0jZZRX9so0iOcaynScFsy7SnB5LjCsK2lHJZK9QtlaLr4d70hRx2lRZUX2NI6"
-"KvHSCBCdo1WE4-Ky8YuztlCzJ83aN205SjHnOjZTnz-5dGt2bR40nCOHSNV1jGzvtr51tZJRjSMiKIQhWc70hN4zwnlh5wnlWXOkcDpOZy3xhOy2MlnWsmkR-5XwtG0r0+daYL2esf51o2sjxKMb-3"
-"tLeVGueYvyteE5He5vJ4-2zPB4N125RqcYa4NO1pfpKvlCcmeUXjHB5zePlSR6ABdTZAAPgtgAFkSwANk9QAR4PcAEZ1qADeq9gAUFC";
+"Tq9xzUsa0xRaV0F-xYqSfImXIVLVgPG3I17U2JDxc4yNcG5efITxHv1+TC08YOIm8aXhOcr51D0zCtNSUspUoGKakKda3MC9VlmYmOwJsT1M7YBLZJOZotVB3Dj-2yF0AoZmXeRB6qzXh5-k3EQC0u"
+"PL-AQAnRfDpHEzTCD5KOohWukC4ytioZ7C85oR8LxrTT-Z2ANJiW9UMMKBUhJSaGLsztTr-8tcCrffyB95wDKC0iyJMF7qbwWms2r7D4j3f0cTYx9KThAbBknfzMrE+NjozjpWj1FPMhvtvFO2-JYx"
+"bhQlHmuEhqBteBcFycPVqhw+Xpykxiko47CcM2NkZ3DzAOBx---+AAtoTom8tRkJYaeUw0aNVNbMQy3rL+bxbu+l5jiIqUrhbCHwLD8tHzMtE7g8L5iASFutiB9W9KnFuiuP--5pIwR0rvJ9GmgD1x"
+"MJ4+VilkiNPwCxjA4Wt3-kqN4tz0jz2h-3y2wcm1qqBiBUO-89vaTzcK0l3MPEmsPrNuoRIpmrW+ZV4Lrlfz4lCa7Ssz8bVmcjZ+ZJZtLGfenoG3gYZc6qIAg6UL211EYOZhAsBDTLKBVf7fRKnu0f"
+"SSjGMc5iLL-jGheol4bgm4lXFOayZmEtlYnajHdrnhMvYg4YjIdhhHGTqtXF4TB-6r-+vkrQlFMZmA2ME6lT6z7vjpi6-Vw1bIFEeWj8REGtN9VobbJOXdiaTabUUFnlWD+SjbSG-xYQpjY8zfwzAo"
+"cj8fymDic2apsNm2UXOwBW7m+LDluLQol+KWUPSQZCa40nBQQeW5ljh9EwiDD6acxIfBtWujM3JeNU--JgkYWKnJ5+1g8XwvUUWmcu7TNbYD9uzAU-zwNzGIyMIJhZ8Hr41ACnqOPkJjpe2SUmsa8V"
+"-0mLClclFXJkbDgo2BjEj6cMXnUf0dmH5reWbJ3wKN7xbdQVCYW6vZmwioHKY32n9pPYSUkDEmAjzj6EtOYivER8r4OarNTbNgXxPn46O4vHksAEnNHwM7BydSEu+UgJxC9QY6khYezTIlEbv5V4Yq"
+"qCXF0G2---wAFNyNS8G5o-Bghr43LIo2OywCLxzf--+Q8NFWNBO7Vq3sRz+IyD-5uSmJuaxZlv1aNuN7SBFYKCUI77E0--+Lfo3FpEZzpBrk7h4WEloaXS3ipExRoozcR3ZevmD6zI0XN5j-lV1K+i"
+"jiN1Gq-wSLvdtY+CfK4iIjoQFZdjqCp9LZYiA-1zyJlh3-5iAbJefwP2FVfNsZSf8UVyDaH-yg11pH0a-f18eFepWUDcxOKlIExAuZ5jEP--++z7GG4lzBweHPXdve-6dSqu7aV59sJcSryvoHqank"
+"l0rc9hjwDT5AuzIRfZ3q-USemiqXOf9X-+ugZctLvqSd1kDBzSxn+k5udlfwEfYN07bax2dh1OR9DiLXCxz66JI7PNzOArlrSdird3--kEJ3HMD2uTxaE+0-SbPRctpEt7f4xbSSTEhcUXLECfLIDr"
+"TYw9B5V8TheOVQc+RieaYcFi2gpKHpZNZKRk5NXUJIW0oIaStzVdmD3sVRVWKpNLE42cvBO3ycqxyDvuKW8qOhyDqJY0FZaeAomaltJUHFwffcWjOt3Vn0NdIX2XnYaiwkJDPLxuxmc3A2PL--4JTE"
+"3-hYBbHXFNeWUxm7CmsoHqtUTatLPHfA87O5WxuJKWmJqJk1rnO1dzkorTWdLSYOphNB7qfu8cNgdS+j4Ciho6AjCdtpTs3HIrPM2csA1kwlkYaqoKerxtXkKSbjf-5aPlltRo3FdKWDk1HsbyRADs"
+"FM0X+v5edunMNxFlITEXMUsbS1FLKzkOEjjWOTnLKbfFcvGxqhbgMd--+spJKTx9fmVLSyqu2rGMmxgqjW09G6CXKnE0LfPbfEU+CoVVT++jb6fM6iUncdQW8PJM6DLyLS7sYmlZwfUFwsVQN4MDiU"
+"GU+sSfLqYEIu3X0NfG0fP6X-tbS1gcN-MmLHPzMdFVEtHWMpWR89tKafx88-hpqzoIFd-7vPPqngp6QlMJobLLbrQSkvVUcV2jmdj7KX3B++l5qZp6y8zPSOLmbpYKhWVWEikuIsY0pQyn4+4HQOUe"
+"zeAx9RESMLGbXOSFNM2E-fS1LQDk1dCaD-EZ05bQrmVxEBpMBZanBxTWuh4xJ-7Usox8Gq3dFVKylD2PmLFnVzk0ytZSdoairnZvzMKw8DAzzXRT0bUEoiYpSlpAYis62Vl8c5WtpTE2Gq20sqq2o6"
+"64roYlpkabagH1JLYYjK4DImSJK7rCIlRC4OWyavtyux2pRO2A2T2NnqrulJCa1otQPsBy4mMDw7iWfOLGpyCAKLDBU0xR3c8SnCJJztkX4yRH0y1BNTD91UXODvMGZXN1ZpnFyRWWXyH5Fmi1Rnh7"
+"RW9Za1xgJnzTmCAQ9Vobg-NsIUk972dwiUDASqbHqQjrqitrKKJQuLDjozkblbHCEh81WWZWO29tcm6KIULa4A3fXVhXJEWJGLexpqYGqBtA0QCC5aYLv-1rWnZzWGObvKGvrCyzKhcqtDEeuwSao8"
+"XLCNpXjEejyczHsOgMB-tLups06gEuJDdnZaa5pC8VJqbYmxgNRJuNtIPkqOy5tWoi4Jbh3VAd2IYhKewQ9b6snIqMrxRSJYZAkZ2cCS1jA8iq600IFCGXOWkv050Zhc1svxyJLDxSo9-lTixMjb+x"
+"ErlWDBLSW9zW3ZLeVJ5gbCyRpbSjtVdFtES--QIOpuVNSUWBwOMNsXjcbQVZngDTjJ00Kj69QU8Z0ZvUnBjNY9QVtW1JaL1gnV21BGoO9KwI1LfUHUMboaiMULeHFjUGZjt03UU1YdWB-aWpvIT1nY"
+"Yf0mCGru7IzQ1oMBbXeZOjKeK6MmkP-lxmUwAmL9OdWkYI1T1C4uGFNy+qorIpuDAqvTYsccRDnEERTQK+2q0JCDFhTA13VWs7tCU8LrrSgmqbeoKisnODQ3PzImDIc9xdcpY9gaM3QKRLzqktrFMC"
+"ONwOAgFQW8yO4Q6XGbKDSspzVHtWYCNVWGKRW9PrW6noQkmzrN3qUSiBraU8QBQVi6JOpy3w1LWZP9+I1eA4WaLJ06ND4vJUrbIQ7IN8iiEZoz2nY3ZVmRrsuZlxIfIm+oLjQW9ZiyorMqm7ObWmOV"
+"IW4C6HaDIU5ZG2BQVmYTO2iOgrmjLkNm8TjxFKocSsaUxNjK0vbHHnZzafQm1mO2yfrj89PCieJZ60LpIXxBhgHxm0rbMhpFAdnJAXU5dMVlAbXNuVxVSQ2xPIoMioR+yq7CsLLYafoScuKsBhcJAV"
+"RQXM4aENJPVRKpLe7oCK1rtza0GDT+MQWhNZEpwxJgj6GTZsW4hHMFT0QTWndRRmOAp6qhp+yERe0LSOjq7+qRr3JgyE5WyQuqnc4PEWW7t-w+DN6PNPJUyG1sHPFKPLSk1oy45rmLQJle1hRVHpvQ"
+"k9a+5tCMx1BOVlhyg49BI8zMDe1LZFiiSAtseU70ewRrTHFFZowv35OfZKyoT2lPEoUhxiQ0MMazajw41ZXJ1V4MwzRcTVE4lMwXlLoUEb1xkW2RaCXpIlHs0BMIImqaa3JlAZGaUvasntSScHX1U8"
+"XIaloGLxJyUTJP2nPHE9O2Q6MG2ELbCvPbOv8PT1rJ11KLZMmIacYJCo1nD4mMkUu7anyJ1VfUk56U1l3U1tfZ3tjW0ARdpsqzopyZFaYzPW9qUoIxyWSNFMZAuAp2ZnS+43RpU3haSVuK4CyrzU2t"
+"7DcEyk9gRg9UR4dhjnS4HCIIvwmCo6Wix2BLj5DF5ewj6KWK0K1Y9VjV1XXtrWYQyw13YprCTliYXZlvWTOVWWJSwvabD5FADaUcGcmKVqrC3MT3AExNUba1RpzNEKXJLYPNa6tvIwjMsiEIQjssGw"
+"6DUUxl8LXHI5VXODNkQRIq3xaOdHfG9CX5svwt5YVA7XEx3bi00o609--nWwQBfVE2Sv62wsBqnEhsdtj4rqw8ljzmoEsNQD1OYlpqVZQ1mP19fX2aUTSRBbCjrdtc0hGPk8ryB6fEFWUmrphklQmf"
+"QVsoMCL06lqEDhgnGV1cjcJ80TDtEWVhWT3iTJTA6JGlkqUmpbhEoBAlN51Nz9ScHgxJb3+KSaMPV0ZP84hasyR-+qJccwgVQV+XvLG5HLnAHWpwlghimwKr3AkNcX--YGVJaLaepsBd4QTtcHYVly"
+"Z4Ig5+nDTxKXaopDqwKbIhKKOxVdfaOLNhm+IL+3p4iwpC0DMiHyCEpD88vjJE1ijtrM6J9IiK+k2GBuy66qDeqh7W1wHsromurwvJzKkz1Pb500OrEwnxmd-+dMb-AC5P7RH21GQz78GxtsyZEaz8"
+"7ZIe2LizBHJo8mSGPQFxFJLqpqy6QnLOrF7mrqLDaGZiZXUlhbTW1mYmxQbGhwjzUtIpU8vK03nWIqDVIJgiL6C3t0qVYDB4aXYUs5kow52u9KXm1dVliPb4xHbSSNVoo57Muro5AmqTjF26dRR1T2"
+"p4hyUwGUojKbCXdZaZX7gcweA3tCX0JkYGZkVI26Ojsp5E0KhuqN4Q02d1l6zGm5oVIFEXFxjNlb1ebMDZAU92hbmuKzstvbcdqcXXGNJaGhCbGdpjEnPmdWgT-TYTNDCTPxy5sSVCE9ZazuRMT7Gc"
+"6V2hBXqatMTs2I54korcwnCnBll6+E4SxrSquSKDNScmrTGElSA3trJETVWVXxbQoQnriGHp6qvL60U6QtNSa0yGBkygyFW1Oi+opbAvTFfZ0RfZUXKW9BcJW7QmyR9WVydniUJLI08H79EtHczQ0Z"
+"G9TSFWGt6ycr+-IySuKyrA460pk0+hNWOmLWgIFg8Hj8Lca6p+guSGjxrx1Md7OWKixJG5ieV5ShbxmkCgrqmI649Npostn2kqTGmtKTg2OjOOvUKTmiNrTeU5ArqTfLm-KFt4V0BrF1h8Y8CVmedu"
+"alAVhmjSgfLCKqj7ybUN8cYWsOaO8NdUeE9VYpXBmJE9kgj6sNiyqMSi5Jkg90ZwqRKKmbwRUlTAoS1lUmtiSTYy+KsjtCUlK2WVNTydK-Mc+irGGuyklOccX0FSa2Nh7qlqWWsaYYxAySUpWRl5bR"
+"IMsJkYxFvQZs6m2tSU5L63B11TaWuQsrSuD7xFF16R9MTWWm1FdUkh6a4zWFinNhjN1DRVBzbb9B3FyXFdRh+ftrA8G7i-zZKkfhSQVrSbAsUd6rEXZ8eX2IpKuny+UOEKhSoxYV8dOoFCM8QVJJcW"
+"FlcV98cXeAsFZZU9UZXARaMyglkWIa2uKzDaE9OVA6I6NFJZXOILUBiistprC-Qp3JkiWKLcbM7alt7E2Pc6J3JPib9mT9H0eYuqtAF1BibssQQujLDFqpY2R5Sl2fLLu9t6MYryU7wBBdpKrN--0L"
+"foEsrC7GYevt60oqgCaob40MsaQkk4e2hLgKAmqgkrMSnDk02wNlbVKKTSPE6mxjuZub0nJjCZ4oyNyO3KSB2JKRn+WNLdV5sqsQAxROOF7+yqjy8+nOhyEsK8sKbRMlpoUlLiaCuKae1TCwNiXBc5"
+"ee7PEGVTG9-gk2gTxbkz-Bm06YoP-eEWCaciqKzK3VvbEVXiUPuL3CoAnryO+vSCzNv-oRavt1xU2GJubMFNLujrMKU5IKaCvJrdJ4Jd1R7WkteEE8tYLK3s3AHBFgyS5s6KdqqMxDzwi8mcZJEF90"
+"THNSsMBboIuzpzZzXQ4LCFt1VllfNHFVe-C2ArbWpYLHFPoKqg0JefX5dSj07-8meYLAERJ9Ymau7KKJ9EyGLZ8HP6afsElgScpvjU0eyKSzpC8mllDQ1BdQ0N1Wj97XUNtwhiVoe60zILCzrC41LD"
+"o4NEYUmhdMF91SEVCytAbplPjxHT01ulS+UQd7Ps6V8qVYEwWWjMTOyqCZEuINCmqgLFoUTU4519XPklKYQdmgkOgq2yMkOSm48l0VVYy6q7fPfND+EudrRE1EZmRiWEyCtjg4KuZMh8bri2Xg+MuM"
+"-ZXZsWE5+hbm-w2-sa7Rmpci6K8Q9fTGhscWdWP12LrDGkrjgqMR+9yScpiqjQ6D1+ByJClESQ31kToQrpqyFyhcg8RLVNgTz6xsDoxMySiI6GoI6gupjm2cdxNlVlVSh0MYmRLSFdCcEaDtbNGT9a"
+"V35fToUqryWlKq6bQNcQ05OYFFpn76fMS4Z8GcmlLTXJgmqazqzm3mOirK23Rtac61BTRdDmGHO6JEFxVcIFpbqNNykerKQnwFXUzdb4EkJ6ItKMBlq+zTz642Wk7aVRIsngMnfW-ATfx9iLUuGbyi"
+"PtvVkpMnjY0OqMtRuFZtAHl5RFlQeGs0X0r4aWIzDSFxocHpbR3puXHCMqzqn5A3vj3DkfTGeENqQ0gSktJ+GNyvQVlcZWZUiigxLSmpmbKLUl0lMNPHFZbGnFHBTaV6apjIce6OjeeNyKVLze3K0m"
+"9UYy+CIa2nwBghSkpT1lcmlqV0RQ9-amyGmadwGOKTqgK-Acsj72MPSwhNciaVNQf29h7qsqWTsqEfxo2TUhKVmZvTHZiSotmriyxZ1VpTlpuW1uBsrG8scbS3VyJ2KOKKwi7Mgs9ZqaidLS4yxerC"
+"s8YkmtqGfrTu13B7a2JgV1OB7W5vS0At8XelKP9+VENMRW42cYvI3x4a2+Mo6yjy+MOEmhCs4Xj2dIhESxZRUENpZ2NTW3Jrc3towVdRVppZjgW2p8tjEwsrWrudQbn6SdKaGatr6-JEiBwxMUWFTg"
+"DoxlidJlVwQmFrU18+hkLoRmxHsfhWZQKEqMxfWKGLqXBXhQYg6Mt8inCcwOacl1Bff21rTkdUUFNmUW5nbGf8u3aDKq8nv8DX2dUQVJHc0eFMS3QDxPRoCzKMJRGFOH1ZeOZArpw2or7E-TyIHa2t"
+"mWvur0oJjic35UdFV2Xi7mB8oOMgS2SuyAxbiNig8WS29ZXnNz7A6EKCllywoqkqTGRKTOTprAiq7ZNrQ2MMN1Vv258iS6d3X7NNnJuwgw-nCuRM0H+cIMM05bS1WatbO3Ga7IpHj8DeIAeriK-wJD"
+"ZFH-shSptFRcWuFva0dO62ktMGTY8nZ26Q94g69ma9BW5LYAVVIVi6v61rjMquCyur6WotqYtHjQX8SbaVIElyVGtYxV3YIYl0BdZy-ibq+F7mhFK2tN6m-+JtQYvqi0lPK7G0dPqzNFXZbXElT-6Q"
+"6vMAKlH3KVpbslo3s2MyTFg+Cp56xTeGKSzCnhm9WWk-Plw9RKyepyqgpru4Jrizo7bmDA2PLqCgkr7KuMT0tOjYtRwmUllIUWFSL1LQThumkiNDtFQ3aJLLFB31IzhhwpTgSFV7YvM7KmKkO3pwR0"
+"UtZtOfUWBcxT0hJTGNGbF6CP6yzMEIPGxEnUJV4C8rbTN1A-jbXQVQ9OmZkWio8hbQ-MyrlCkcIK8uq5pk6rUXV4cFRUhUVaXV3tbKw2BcZoijt0JTUxcaGttWE1PgqomsK44Ly8UtsUnKguqkIidZ"
+"gcgXpg1JbWrJj4vqKuKRpSc2sHVWpfSp25Pi4uJKUbqqkWni2fPK5M8dW0xVTGCLKzAmpCexFiA5sp1KVNeW1JvOoE1sxy0L6mcQFQPylMZmNxk8BQkpSX98fF9VU2RSm6auoUNdQjMTtHbpWmFNAf"
+"RVRIEd+XU6AJimwPGVvY5IlACW1JLhKStoKrtyAlqTUgvM7XVSmfhDIvmLGoNFK6POXVpvp319UGluEHKI+2daVlqeMjM0myFFY1qTs4uJQtpDg0pSmkbWgFTDXF5ydHxdUXRkYGaTrDau5Iv0B1el"
+"PQF94aTx3NlRWS8EbF+lp6cwqRxAkZoZmFNO00WnsCkb+gNaW-NOQNyaxslVFnJA+HPTSKPjCTMTO6Kko9Kc0WMKa6owJEXjJqnLK5JbcqpSht7YsN4ymcDiiYypCjpuYTNzMHhcOF2ON7SoOrau9H"
+"WVLHVlEPXY8S1BCTGBpYmxeSodnbWtpDqKWiLjQts8NZWdzWY6Ss7IcqEEST5V3gvaazM0UuVkxxjNETZs6KNxasXVH1bskhaWJiT1OB6+9tCQTNshZkaJ9SVE1QQXJZdW+IuTwytMTQVlDncSeJFD"
+"GJwpzuhRyDYUtpx+xr6uJprw0v7uxYeloLEztSwR8OXL8wNLCuqcBrDk3O3HGpot7C2ypQe4clK6uwwB6WTpKjCSsKC23s6qSQZ7mSSzJcRi2QQp-YZivqjolpL67LS0MwtfiEKRmZxYmeUMsDaV9O"
+"RUBcVUw-ZAF0XZpvj0nrCWxwtTYVxBVmU1P4AuG86UlFIZW5Bgqw2nSSuLSHIldCMlNnYIJJIojo6eoai9ticqMpHeFhoT4AzCe+GR8zy47JKLGhxeYVB3gie0qakyt-CHwfhKKDqymmSZEZFJK4Wi"
+"qCqypEsry8rwXb2WZLz4vo9V+XUhybsCNPxpHGWqCmCbDs4WVVlnLKwuBqkzKS5e7uDwOsCG2vSmsHf2Q9M261ubfA39URG9XV2OKKcOaM5Xpy8O69mqw2sx62GKuSpFvfWTbGBFaFE-W0Nfd1ZQRl"
+"on5g7ySBJLMqPaplLiwPyrVC9vM+bu7wBuawQsK00qsH8VeiZ5XFpIf0VtLVeqNEDYG9aTU-4M0rrMHJvq0jRWRTRPQsfmleK4Ssm6lL4E0K8OclzyZaU80UkNGmp2oMJ2ntLMurq6euOWMjEktALn"
+"tHYzUZeSUpOSGSKTEfHP5+ORznxLyi4DMNl8m3oLKxnMfj474KX7aNsiXN85RT9rASWI+esJdzB0HzUy3w30cXLQctR6SkqqbG1M1MYKCrobcaON19TO0Nych9Db4eWgWldTRhF1d2F9OUPw0ATgZ6"
+"VrZD4ub4Gvwl04hsVl6u3pfF2M31EtRYuJpsjEwE5SV87JQ8LVy0i-pJqQmE9Hcb+goYzDaPicDhqrhpqBpZiQxFWxi4bRQVHSx8zCSshqbKapKKLml8TCHW06FyM4P8nOylDESGYkp6LjJGYHvK+j"
+"dauVoI+IpXl9S00LSUcK+t4RichrKNp9TYxzh9n-msFKy8zNRW5i6dVibcp50m1qtTDEOGxqWFawttOzGAhIueouxu0XATCydioXEwsvDxP0EQ5jq5zc6ejjuO--kJqRW0stdbr8Dxs3X+De7WUXU9"
+"0tirvfzkxEb6UqKFw2yeU+Svq+zFSMVSTMJKqK14UleIkLa0tpeDnJaeotbKU9L6Kf2VzaQ-hJWor2FTATUVC9tWPd-OwlWsOV0JVUlLAxas1weI0+HkruDyVL7i2l6+Q6V5ZR3-wl1PgMxIqKJrTT"
+"mi-0VfI6qNmYHDNrJBPbGtqIeWk5KuFykhPoqD4vJPruIleF9Rv5WOsoSAk9BN0slW1Mv+blbDx8nNP3zyVkn0hNWMpSVkVee-oZWaaHatqK0nZfFzMjOy+ZI0ctCw2Ch1k-+AV0PN6WJXTTyZv+ei"
+"9tfS-R0Hdx1Wn6TQ1M5WQsje+xvaqEdVO9gHWX++jJuGha7G2OJr8JiKGhwsXQwO301xxlpTWVkbhtFluMm4p3X0MW2i7Cpu6m08+5FUVbQVkL-eVHVTl3UysXgeuqrSq-OW1V2snW6SOr8xHQsrT3"
+"ldEtH2IjZxhSy83GnsVW7CLponG6LxmEna3g5eYppGNv751IRORibq4O0kvWSeyp6enm5abZS0W4i6pFipOG-NXkrRRcXi42lnI2amTTe6lnu4mJWGo6aBxMVTyEnRSULlH64HF18daajDS7t-mPX3"
+"MpGS0uh6agrHN9VI-hByyj1jcHx+iXQyWQq7KVrYOMo5n3lwj2Me1nImEz0FTSj77GLeRta613KT07ifjaPHQl9T0fE-9d0EFfd02-URL+wuWcfgvGS8zJ7WZnaJu90mh9je0l8HnoWdpIucS5xyhp"
+"uZq7HP28s6o5ObpctI4yw9jJbW2uZju5CXrltFCzKOI53Bw35ayf2SM7DwNPYzT6UjEf9Rhd1hpW6jM3LextZ6+geec1sL-E3NYIxcohqV07H4P+zsG1-MTzq7b4E3H8xaYuIl5iNrycrMyiOf-47O"
+"t8BIwn4zzu84qLvYdzBau2oJm+rJT-CTVj7aKmYabeyVK7g6eqk5mfe0foJicnWTMn9ng5BpaSiCYiqYhARsMfuZQjZfQuJTVZh0roXMIwyMhXz8Z5il8FE2gPl-OWU7dvIrEfLV02Xdzn0iVziMnL"
+"0ELESPTUkAwxMvKQlY8wz7TbGT3c7RzsbYWOVet4hvCTkhCVJyhoJqynfdT1THxkmZmoeT3N7grwrQWl-S3bPp7Oj6igpMLC02HgWEJQV87DS8rE00qJjpiGjldHZcHYTsRYaXT352630g3r4yAyk2"
+"xey28fQ9yYjYiDTRd1AWE1J0yN6mFwk+CkYhdydTHUL4Zoqakf0UvVM2VTCrs7H0Ue8o22Cm8U7nq2Rhr1g3AQVoJob+ThizLv-YYqXhZeMfY2JmU0-VpPNtmM1o3zrjtGtTg4mooZTHMIugjvN2az"
+"fTUUvgGN+9nVaX5hwrmMMzr9rPvtB-95OG0tvGU3HfG8DI0vZv1cJETdUXhsTp5yqHbB1SWsBCXea+EvK+hTxcRPQMFBlx8wBYw8BSOLSLi56GoJzFzk3K+QkaLH2kD5SrlsGknYaegIfpLRmSi212"
+"gHzkZbVk+1fizXU3yutjLmLqpX5qwn7GG7tdYTX-x1NCpdNCnrhnQSme-trOV1z+ja4g1iCENlbGmgZ6ZZWSEtBTslMeHziS9ipkN5revZSqNRznTRrmctbOd+Lj6Dn5egj0sBHrJCMhsPCT1BCV3v"
+"6uBSMxdtq7FS8HhakHNxN6LmZSFYZaLKVP6BPJ8Hwb9xSQT+F8Q-yktJ8XOeJiK8bzG5v5y6cw+L9Lg7RI0k8yUZZ-gpqthnNBx9fHx+GtpOls5G1c6XfZDqqSktIanrNVNREi8iZuDhcYtnJuXs6z"
+"zcjcWVDTEJGapOclsLOnqOt7SUwib8hYUngaGvyEJW5CSdu62+rnMBGVUrPFZOdjX6TDT-DStVF3uU6LCL8Lv5eQqotnjbhw+i9e3kqoXNRtJBqKmFr5OSn0kQ7RRNozjodj+uy0fSR4vOxtXFS89S"
+"uFNkyU6qSmYaHlm+PgLN1W1kpH45nGLYWzB22Oro9618B3t-QOpp6L1UxTL5SgW+uNpJHSNWPH6SCRAYijrJO1Yw1LF-JWyvi4+FWPWGSgqxwi+neqpXCtM9xkxHyfR09IwyU-N9L-x3MNrjsHGcdx"
+"85QuovAdNI2a3Xw8rYO4PUavz9raXCKSjZWYh5AsKjwURAVNHO28w6pYWJnbibxmG9C+pcRayXNzUPeJZqZnTstucnBS9krrjpBnO2tjGMIggh-yF3iLKPtIzDzXzNbNXjHqn9jH-z9fOKtPFF8WWl"
+"YvB-3thFb2KpF2HN58bC8hWYV9Ryxm9vzMPJQcr-aaFDeQsAq7XWcxK2KeLdbHCLKO4sJb8xMU-kISflGj+OjXsTH3ULLzLuV8VRRxvQALqbIAB8FsAAsiWABsnqACPB7gAjOtQAb1XsACgoQ";
 #endif
