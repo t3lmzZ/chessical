@@ -359,30 +359,30 @@ namespace Tune
     CHESSICAL_TUNABLE TimeStable = 60;      // ... and when the last four iterations had the same best move
     // the selective search (Searcher::strong). These do change scores: that search isn't exact
 #define CHESSICAL_STRONG_TUNABLES(X) \
-    X(RfpDepth, 6) X(Rfp, 60) X(RfpPv, 1) X(RfpWorse, 16) X(RfpMove, 1) X(Razor, 74) X(RazorBase, 150) X(IirDepth, 3) \
-    X(NullBase, 5) X(NullDiv, 200) X(NullMargin, 66) X(NullCut, 1) X(ProbCut, 151) X(ProbDepth, 6) \
-    X(LmrBase, 102) X(LmrDiv, 218) X(LmrCapture, 81) X(LmrPv, 23) X(LmrImprove, 17) X(LmrTTCap, 18) X(LmrCheck, 10) X(LmrCutoffs, 13) \
-    X(LmrKiller, 22) X(LmrCorr, 5) X(CutNode, 30) X(HistDiv, 11727) X(HistDiv2, 9461) X(Deeper, 35) \
-    X(LmpBase, 3) X(FutBase, 50) X(Fut, 80) X(FutCapture, 108) X(HistPrune, 4253) X(SeeQuiet, 24) X(SeeCapture, 86) \
-    X(SingularDepth, 6) X(Singular, 21) X(Double, 9) X(Triple, 55) X(Negative, 2) \
-    X(Bonus, 158) X(BonusMax, 1374) X(Malus, 245) X(MalusMax, 1570) X(TTHist, 97) X(PriorBonus, 60) X(EvalHist, 5) X(PawnHist, 61) \
-    X(CorrPawn, 53) X(CorrPieces, 62) X(CorrMinor, 28) X(CorrCont, 44) X(OrderCheck, 68) X(OrderThreat, 115) \
-    X(OrderKiller, 645) X(OrderKiller2, 458) X(OrderCounter, 368) X(OrderVictim, 68) X(HistMain, 58) X(HistCont1, 69) X(HistCont2, 51) X(HistCont4, 33) \
-    X(Repeat, 0) X(Threefold, 0) X(BlendMain, 26) X(BlendQuiet, 14) X(BlendRfp, 57) X(SeeHist, 28) X(FutHist, 42) X(SmallProb, 445) \
-    X(DeltaNew, 199) X(FutSoft, 1) X(Smp, 0) X(Hindsight, 1) X(AlphaDepth, 1) X(TTCutNode, 1) X(Delta, 33) X(QSee, 7) X(Window, 12) \
-    X(NullDepth, 47) X(NullSlope, 19) X(ProbImprove, 41) X(HindSum, 137) X(CorrRate, 16) X(LmrPvScore, 16) X(Shallower, 9) X(WindowGrow, 49) X(HistDivCap, 5431) \
-    X(RfpCorr, 4) X(Phase, 36) X(NullMax, 3) X(IirPv, 1) X(LmrPvNode, 4) X(LmrAll, 5) X(FutLow, 5) \
-    X(IirShallow, 99) X(QHash, 0) X(QCount, 99) X(LmrNoMove, 0) X(LowPly, 0) X(HashMin, 0) X(HistAge, 100) X(Optimism, 0) X(BadQuiet, 0) X(ProbLess, 4) X(SoftNodes, 0) \
-    X(LmrExtend, 0) X(PriorCapture, 0) X(ImproveBeta, 0) X(LmrDelta, 0) X(MalusIndex, 0) \
-    X(Tempo, 0) X(Fifty, 200) X(TTCutDepth, 5) X(SingularTT, 3) X(NullTTCap, 0) X(LmpDepth, 16) X(LmpNot, 50) X(FutDepth, 9) X(HistDepth, 5) X(SeeDepth, 9) \
-    X(RazorDepth, 4) X(BonusLess, 60) X(MalusLess, 60) X(BonusHigh, 60) X(EvalHistMax, 1400) X(HindUp, 48) X(HindDown, 16) X(Worse, 5) X(AlphaMax, 12) \
-    X(DeeperDepth, 2) X(CutoffsMin, 2) X(ThreatMinor, 40) X(ThreatRook, 70) X(ThreatQueen, 110) X(SeeOrder, 64) X(ImproveBy, 0) X(NullVerify, 14) \
-    X(LmrHashDepth, 0) X(LmrRecapture, 0) X(LmrEscape, 0) X(LmrInto, 0) X(LmrBelow, 0) X(LmrWorse, 0) X(LmrSingular, 0) X(LmrRaised, 0) X(RfpNoHit, 0) X(RfpHistory, 0) \
-    X(NullImprove, 0) X(SingularPv, 100) X(ContBonus, 100) X(CapBonus, 100) X(CapMalus, 100) X(FutCapHist, 0) X(LmpWorse, 0) X(DoubleCap, 0) \
-    X(SeeKnight, 320) X(SeeBishop, 330) X(SeeRook, 500) X(SeeQueen, 900) X(GainPawn, 160) X(GainKnight, 400) X(GainBishop, 420) X(GainRook, 580) X(GainQueen, 1130) \
-    X(LmpPv, 0) X(BonusHash, 0) X(PriorRefute, 0) X(CapThreat, 0) X(TTAge, 8) X(TTKeep, 3) \
+    X(RfpDepth, 5) X(Rfp, 55) X(RfpPv, 1) X(RfpWorse, 9) X(RfpMove, 1) X(Razor, 109) X(RazorBase, 199) X(IirDepth, 4) \
+    X(NullBase, 4) X(NullDiv, 183) X(NullMargin, 137) X(NullCut, 1) X(ProbCut, 203) X(ProbDepth, 7) \
+    X(LmrBase, 118) X(LmrDiv, 208) X(LmrCapture, 63) X(LmrPv, 12) X(LmrImprove, 18) X(LmrTTCap, 14) X(LmrCheck, 10) X(LmrCutoffs, 10) \
+    X(LmrKiller, 31) X(LmrCorr, 3) X(CutNode, 26) X(HistDiv, 11643) X(HistDiv2, 7284) X(Deeper, 19) \
+    X(LmpBase, 3) X(FutBase, 2) X(Fut, 53) X(FutCapture, 123) X(HistPrune, 4954) X(SeeQuiet, 26) X(SeeCapture, 88) \
+    X(SingularDepth, 5) X(Singular, 7) X(Double, 2) X(Triple, 45) X(Negative, 2) \
+    X(Bonus, 136) X(BonusMax, 1390) X(Malus, 273) X(MalusMax, 1111) X(TTHist, 65) X(PriorBonus, 75) X(EvalHist, 6) X(PawnHist, 41) \
+    X(CorrPawn, 46) X(CorrPieces, 74) X(CorrMinor, 38) X(CorrCont, 50) X(OrderCheck, 102) X(OrderThreat, 150) \
+    X(OrderKiller, 570) X(OrderKiller2, 412) X(OrderCounter, 284) X(OrderVictim, 70) X(HistMain, 61) X(HistCont1, 70) X(HistCont2, 45) X(HistCont4, 37) \
+    X(Repeat, 0) X(Threefold, 0) X(BlendMain, 12) X(BlendQuiet, 22) X(BlendRfp, 84) X(SeeHist, 31) X(FutHist, 26) X(SmallProb, 422) \
+    X(DeltaNew, 247) X(FutSoft, 1) X(Smp, 0) X(Hindsight, 1) X(AlphaDepth, 3) X(TTCutNode, 1) X(Delta, 33) X(QSee, 33) X(Window, 10) \
+    X(NullDepth, 50) X(NullSlope, 18) X(ProbImprove, 32) X(HindSum, 134) X(CorrRate, 20) X(LmrPvScore, 21) X(Shallower, 0) X(WindowGrow, 35) X(HistDivCap, 5356) \
+    X(RfpCorr, 9) X(Phase, 86) X(NullMax, 3) X(IirPv, 0) X(LmrPvNode, 1) X(LmrAll, 4) X(FutLow, 16) \
+    X(IirShallow, 8) X(QHash, 1) X(QCount, 6) X(LmrNoMove, 10) X(LowPly, 3) X(HashMin, 1) X(HistAge, 86) X(Optimism, 10) X(BadQuiet, 160) X(ProbLess, 4) X(SoftNodes, 0) \
+    X(LmrExtend, 1) X(PriorCapture, 37) X(ImproveBeta, 1) X(LmrDelta, 8) X(MalusIndex, 2) \
+    X(Tempo, -2) X(Fifty, 216) X(TTCutDepth, 5) X(SingularTT, 2) X(NullTTCap, 0) X(LmpDepth, 12) X(LmpNot, 48) X(FutDepth, 9) X(HistDepth, 5) X(SeeDepth, 9) \
+    X(RazorDepth, 4) X(BonusLess, 47) X(MalusLess, 16) X(BonusHigh, 66) X(EvalHistMax, 1433) X(HindUp, 32) X(HindDown, 17) X(Worse, 11) X(AlphaMax, 11) \
+    X(DeeperDepth, 2) X(CutoffsMin, 2) X(ThreatMinor, 45) X(ThreatRook, 78) X(ThreatQueen, 99) X(SeeOrder, 62) X(ImproveBy, -5) X(NullVerify, 13) \
+    X(LmrHashDepth, 19) X(LmrRecapture, 1) X(LmrEscape, -1) X(LmrInto, 1) X(LmrBelow, 0) X(LmrWorse, -4) X(LmrSingular, -6) X(LmrRaised, 3) X(RfpNoHit, 9) X(RfpHistory, 14) \
+    X(NullImprove, 0) X(SingularPv, 106) X(ContBonus, 95) X(CapBonus, 100) X(CapMalus, 110) X(FutCapHist, 11) X(LmpWorse, 0) X(DoubleCap, -9) \
+    X(SeeKnight, 319) X(SeeBishop, 343) X(SeeRook, 500) X(SeeQueen, 903) X(GainPawn, 157) X(GainKnight, 406) X(GainBishop, 425) X(GainRook, 620) X(GainQueen, 1231) \
+    X(LmpPv, 1) X(BonusHash, 22) X(PriorRefute, 6) X(CapThreat, 1) X(TTAge, 8) X(TTKeep, 3) \
     X(RootOrder, 0) X(PriorEarly, 0) X(LmpCut, 100) X(LmrInCheck, 0) X(WindowScore, 0) X(CheckSee, 1000) X(SeeQuietHist, 0) X(BonusAlone, 100) X(LmrTTLow, 0) X(LmrGain, 0) \
-    X(TimeDiv, 23) X(TimeInc, 79) X(TimeSoft, 77) X(TimeMost, 350) X(TimeEarly, 89) X(TimeStable, 163) X(TimeStep, 18) X(TimeNodes, 176) X(TimeShare, 113) X(TimeFall, 20) X(TimeFallNow, 9)
+    X(TimeDiv, 23) X(TimeInc, 81) X(TimeSoft, 79) X(TimeMost, 385) X(TimeEarly, 83) X(TimeStable, 170) X(TimeStep, 17) X(TimeNodes, 178) X(TimeShare, 120) X(TimeFall, 20) X(TimeFallNow, 7)
 #define X(name, value) CHESSICAL_TUNABLE S_##name = value;
     CHESSICAL_STRONG_TUNABLES(X)
 #undef X

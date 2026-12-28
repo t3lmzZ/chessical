@@ -254,7 +254,7 @@ static int playGame(Player& white, Player& black, const std::vector<Move>& openi
             if (two) use(p.numbers);
             score = p.search(b, p.seen, half, o.nodes, m);
             if (m.isNull()) m = list[0];
-            if (ply == random && !anyOpening && std::abs(score) > 350) return -1;
+            if (ply == random && !anyOpening && std::abs(score) > (two ? 150 : 350)) return -1;      // (tuning: a decided opening tells nothing)
             const int whites = b.SideToMove * score;
             won = whites >= 1000 ? std::max(1, won + 1) : whites <= -1000 ? std::min(-1, won - 1) : 0;
             level = ply > 80 && std::abs(score) <= 5 ? level + 1 : 0;

@@ -7,7 +7,7 @@ The selective search (UCI option `Search` = `Strong`), its measurements and what
 - `Exact` is still the default and unchanged: same `bench` node counts as the network branch, `verify 5 3 0` with 0 mismatches.
 - The self-checking build (`-DCHESSICAL_CHECK`) covers strong mode: evaluations, hash keys, legality, check flags and evasions without a difference on 8 positions.
 - Strong mode has its own network (`i2`, embedded). All four CPU levels search the same nodes with it.
-- The numbers in the code are those after 9,775 pairs of tuning games: **+67 Elo (+57 to +77) at 0.6 s + 6 ms, +61 (+46 to +76) at 3 s + 30 ms** against the ones before. The tuning goes on.
+- The numbers in the code are the second set from the tuning (28 December, the average over pairs 72,000 to 80,000): **+43 Elo (+29 to +58) at 3 s + 30 ms, +19 (+7 to +32) at 0.6 s + 6 ms** against the first set, which was +61 and +67 against the ones before.
 - **Against version 2.0 (2715 on the CCRL Blitz scale): 277 wins, 15 draws, 8 losses**, 2 s + 20 ms, +505 Elo (+443 to +599). Such a large difference says little about the CCRL scale: it still has to be measured against engines around 3000.
 - Nothing here is released.
 
@@ -104,7 +104,19 @@ New ideas, tested one by one against the values in the code (1200 games each):
 
 The last two lines show why ideas are now tested on top of the tuned numbers, or simply tuned along with them: they depend on each other.
 
-The tuning games are saved as training data (`arena ... -games`): about 1 million positions per hour with 70,000 nodes each, for nothing.
+**The second stretch** went on for 5,000 pairs with clocks and 62,000 pairs with 8,000 nodes per move (157 numbers):
+
+| Average of the pairs 72,000 to 80,000 against | Time | Games | Elo | Depth |
+|---|---|---|---|---|
+| the first set (9,775 pairs) | 0.6 s + 6 ms | 1200 | +19 (+7 to +32) | 13.3 / 13.8 |
+| the same | 3 s + 30 ms | 600 | **+43 (+29 to +58)** | 16.7 / 18.2 |
+| the last state of the tuning with clocks (18,571) | 0.6 s + 6 ms | 1200 | +6 (-5 to +18) | 13.2 / 13.8 |
+
+- It searches less deeply and plays better, the more so with more time.
+- **Equal nodes aren't equal time**: tuned that way, a node takes 10 to 14% longer than before. `selfplay tune` now ends a search by the time its thread has worked.
+- **The steps of the tuning are expensive for the players**: with all 168 numbers moved 1.27 steps at random they lose 108 Elo on average (-59 to -159 in six samples, 3,000 nodes). So the games of a tuning run are poor training data, and tuning and making training games are separate jobs again. In a later run smaller steps are worth a try.
+
+The tuning games are saved as training data (`arena ... -games`), but see above.
 
 ### clang makes a faster engine than g++
 
@@ -175,6 +187,10 @@ What decides now is the number of positions. The two larger networks are worth t
 
 So 0.85 stays. The yardstick alone would not have shown it: with 1.00 a network predicts the deep scores as well as with 0.85.
 
+**Rounding**: the output weights counted in 64ths until 28 December. In 512ths the same network has an error of 0.011177 instead of 0.011230 on the yardstick, for nothing. The feature weights (255ths) are fine enough.
+
+**Two networks know more than one**: three quarters `i2` and one quarter the small network of the exact mode (ce2da65, trained on 119 million other positions) have an error of 0.01107, `i2` alone 0.01123, the small one 0.01225. `train blend=0.25 teacher=...` imitates such a mixture.
+
 What train.cpp leaves out: positions in check, positions whose move is a capture or promotion, and branches whose best answer is one (bit 15 of the move in the file).
 
 With g++ 13 a profile-guided build makes strong mode about 4% slower, not faster. To be compared again with the compiler of the release.
@@ -186,9 +202,9 @@ With g++ 13 a profile-guided build makes strong mode about 4% slower, not faster
 
 ## Running
 
-- Since 19:43 UTC on 27 December: tuning with the network `i2`. First with clocks (0.6 s + 6 ms, 18,571 pairs of games); since 01:15 UTC on 28 December with 8000 nodes per move, which gives three times as many games per hour, now for 157 numbers (all but the time control), until 150,000 pairs, about 10 UTC. Averages over the last part of the run will be tried, too.
-- The tuning games are training data, about 2.8 million positions per hour.
-- Then: compare the tuned numbers with the present ones, also at 3 s + 30 ms; self-play games with 4000 nodes per move; the next network.
+- Since 05:49 UTC on 28 December: training games with the second set of numbers and `i2`, 2500 nodes per move (4000 on average, since the iteration that reaches them is finished), 35% side branches.
+- About twice a day a new network from all games so far, also with 768 and 1024 neurons. When it is clearly better, the games go on with it.
+- From about 30 December: the numbers tuned again with the final network.
 - `build.ps1` now runs strong mode, too, while it collects the profile. Without that, a profile-guided build made strong mode slower. Not yet tried on Windows.
 
 ## Ideas, in the order they will be tried
