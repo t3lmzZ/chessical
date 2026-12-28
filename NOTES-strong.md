@@ -136,6 +136,8 @@ The tuning games are saved as training data (`arena ... -games`), but see above.
 
 For comparison: **4 threads against 1: +105 (+73 to +140)**, 160 games at 1 s + 10 ms on 4 cores.
 
+**Endgames the network doesn't know** (`Searcher::endgame`): with bishop and knight against a bare king strong mode mated in 6 of 12 games within 50 moves (20,000 nodes per move, against itself), with two bishops in 8 of 12. Now the evaluation shows the way to the right corner: 24 of 24 and 12 of 12, also with 5,000 nodes. A rook pawn whose last square the bishop doesn't attack is a draw now when the king stands in front of it. In 76,000 training games such endings decided about 0.2%, so this isn't about Elo.
+
 **Judging moves instead of playing games** (`selfplay judge`): several sets of numbers choose a move in the same positions, and a search ten times as long tells what the moves are worth. In 25,000 positions half the nodes cost 0.0053 of the chance to win per move, 1.5 times the nodes gained 0.0023. But six sets moved at random (-108 Elo on average in games) lost only 0.0022, the first tuned set (about -35 Elo) 0.0032. So it doesn't measure playing strength well enough for tuning, and per second it is no more precise than games. Even identical numbers choose another move in 34% of the positions (3000 nodes, another key in the hash table).
 
 ### clang makes a faster engine than g++

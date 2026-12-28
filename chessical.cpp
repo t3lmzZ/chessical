@@ -3694,6 +3694,35 @@ private:
         const int value = positions[ply].bigScore(lastReach);
         lastReachOf = positions[ply].ZobristHash;
         CHESSICAL_SELFCHECK(Check::strongEvaluation(positions[ply], value);)
+        return std::popcount(positions[ply].White | positions[ply].Black) <= 6 ? endgame(positions[ply], value) : value;
+    }
+    //What the network doesn't know about the last pieces: how a bare king is mated (it has to be driven to the edge, by bishop and
+    //knight into a corner of the bishop's color), and that rook pawns don't win against a king in front of them unless a bishop
+    //attacks the last square. 'value' and the result are seen by the side to move
+    static int endgame(const Board& b, int value)
+    {
+        constexpr u64 LIGHT = 0x55AA55AA55AA55AAULL, FILE_A = 0x0101010101010101ULL;
+        const auto apart = [](int x, int y) { return std::max(std::abs((x & 7) - (y & 7)), std::abs((x >> 3) - (y >> 3))); };
+        for (int s = 0; s < 2; s++)
+        {
+            const u64 own = b.BB[s], pawns = own & b.Pawns, bishops = own & b.Bishops, knights = own & b.Knights, major = own & (b.Rooks | b.Queens);
+            const int king = LSB(own & b.Kings), other = LSB(b.BB[s ^ 1] & b.Kings), sign = (s == 0) == (b.SideToMove == WHITE) ? 1 : -1;      // sign: does the side to move have these pieces?
+            const int file = other & 7, rank = other >> 3;
+            bool nothing = false;                       // it can't win
+            if (!pawns && !(b.BB[s ^ 1] & ~b.Kings))
+            {
+                const bool pair = (bishops & LIGHT) && (bishops & ~LIGHT);
+                if (major || pair) return value + sign * (15 * (std::max(3 - file, file - 4) + std::max(3 - rank, rank - 4)) + 10 * (7 - apart(king, other)));
+                if (bishops && knights) return sign * (900 + 80 * std::abs(bishops & LIGHT ? rank - file : 7 - rank - file) + 20 * (7 - apart(king, other)));
+                nothing = std::popcount(knights) <= 2;
+            }
+            else if (pawns && !major && !knights && (!(pawns & ~FILE_A) || !(pawns & ~(FILE_A << 7))))
+            {
+                const int last = (pawns & FILE_A ? 0 : 7) + (s == 0 ? 56 : 0);
+                nothing = !(bishops & ((LIGHT >> last) & 1 ? LIGHT : ~LIGHT)) && apart(other, last) <= 1;
+            }
+            if (nothing && sign * value > 0) return value / 32;
+        }
         return value;
     }
 
