@@ -40,6 +40,9 @@
 // what follows it, without scores (the first with + 32768, like all that can't be used). With expand: only for the games train holds back,
 // as a yardstick for what the search really asks the network.
 //
+// The environment variable CHESSICAL_SIBLINGS=6: every branch becomes 6 of them, the positions after the 5 moves that look best at depth 1 and one
+// more. With expand: another yardstick (games train holds back) - a search compares positions like these, so what counts is how well the
+// network tells them apart.
 // The environment variable CHESSICAL_LOOSE=100: the moves of the game are chosen by another search with only 100 nodes, the scores come from the
 // usual one. Such games get into more kinds of positions, like the search itself.
 //
@@ -173,7 +176,7 @@ static i64 threadTime()
     timespec t; clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t); return (i64)t.tv_sec * 1000000000 + t.tv_nsec;
 #endif
 }
-static double g_timeShare = 0; static int g_tree = 0; static i64 g_loose = 0;
+static double g_timeShare = 0; static int g_tree = 0; static i64 g_loose = 0; static int g_siblings = 0;
 static i64 used(i64 nodes, i64 start) { return g_timeShare == 0 ? nodes : (i64)std::exp((1 - g_timeShare) * std::log((double)nodes) + g_timeShare * std::log(std::max(1.0, (double)(threadTime() - start) / NODE_TIME))); }
 
 struct Player
@@ -209,6 +212,22 @@ struct Player
             if (other == played) continue;
             follow(b, &other, 1, ply, nodes);
         }
+    }
+    // the moves that look best after a search of depth 1, and one of the others
+    void siblings(const Board& b, const Move* list, int n, int ply, int count, i64 nodes)
+    {
+        std::vector<std::pair<int, Move>> order;
+        for (int i = 0; i < n; i++)
+        {
+            Board x; x.play(b, list[i]);
+            if (x.isChecked(x.SideToMove)) continue;
+            none.clear(); none.add(x.ZobristHash);
+            Move best; order.push_back({ -search(x, none, 0, 1, best, true), list[i] });
+        }
+        std::stable_sort(order.begin(), order.end(), [](auto& p, auto& q) { return p.first > q.first; });
+        const size_t top = std::min(order.size(), (size_t)std::max(1, count - 1));
+        for (size_t i = 0; i < top; i++) follow(b, &order[i].second, 1, ply, nodes);
+        if (order.size() > top) follow(b, &order[top + rng() % (order.size() - top)].second, 1, ply, nodes);
     }
     //the position after these moves is searched
     void follow(const Board& b, const Move* moves, int count, int ply, i64 nodes)
@@ -314,6 +333,7 @@ static int playGame(Player& white, Player& black, const std::vector<Move>& openi
                 const Searcher::Sample sample = p.searcher->sample;                  // (the next search has its own)
                 if (sample.ply > 0 && (int)(rng() % 100) < o.branching) other.follow(other.board, sample.path, sample.ply, ply, o.branchNodes);
             }
+            else if (g_siblings > 0) { if ((int)(rng() % 100) < o.branching && std::abs(found) < 600 && !b.isChecked(b.SideToMove)) other.siblings(other.board, list, n, ply, g_siblings, o.branchNodes); }
             else other.branch(other.board, list, n, m, ply, o.branching, o.branchNodes);
             branches.insert(branches.end(), other.branches.begin() + (std::ptrdiff_t)before, other.branches.end());
         }
@@ -455,7 +475,7 @@ static void expand(const std::vector<u8>& bytes, const std::vector<size_t>& game
         for (size_t g = block; g < std::min(games.size(), block + 16); g++)
         {
             const size_t p = games[g]; const int count = u16(p), random = bytes[p + 3], old = u16(p + 4);
-            if (deepen || g_tree > 0)
+            if (deepen || g_tree > 0 || g_siblings > 0)
             {
                 u64 name = 0; for (int i = 0; i < std::min(count, 12); i++) name = (name ^ (u64)u16(p + 8 + 4 * (size_t)i)) * 0x9E3779B97F4A7C15ULL + 1;
                 if ((name >> 58 != 0) != rescore) continue;              // (the same rule as in train.cpp)
@@ -492,6 +512,10 @@ static void expand(const std::vector<u8>& bytes, const std::vector<size_t>& game
                         if ((rescore || (int)(player.rng() % 100) < branching) && !(code & 0x8000)) { player.none.clear(); player.none.add(x.ZobristHash); v = player.search(x, player.none, 0, branchNodes, best, !rescore); useless = rescore && Player::noisy(best); }
                         player.branches.push_back({ (uint16_t)n, (uint16_t)(v == 32767 || useless ? code | 0x8000 : code), (int16_t)v });
                     }
+                }
+                else if (ply >= random && n && g_siblings > 0)
+                {
+                    if ((int)(player.rng() % 100) < branching && std::abs((int16_t)u16(p + 10 + 4 * (size_t)ply)) < 500 && !b.isChecked(b.SideToMove)) player.siblings(b, list, n, ply, g_siblings, branchNodes);
                 }
                 else if (ply >= random && n && g_tree > 0)                    // positions the search of this one judges, from the games train holds back: another yardstick
                 {
@@ -611,6 +635,7 @@ int main(int argc, char** argv)
     if (a[2].find(':') != std::string::npos) { std::stringstream parts(a[2]); std::string part; while (std::getline(parts, part, ',')) { const size_t c = part.find(':'); if (c == std::string::npos) { std::printf("nodes: %s?\n", a[2].c_str()); return 1; } mix.push_back({ std::stoll(part.substr(0, c)), std::stoi(part.substr(c + 1)) }); } }
     if (const char* tree = std::getenv("CHESSICAL_TREE")) g_tree = std::atoi(tree);
     if (const char* loose = std::getenv("CHESSICAL_LOOSE")) g_loose = std::atoll(loose);
+    if (const char* siblings = std::getenv("CHESSICAL_SIBLINGS")) g_siblings = std::atoi(siblings);
     initBitboards(); initZobrist();
     bool network = Ev::readNetwork(CHESSICAL_NETWORK); const char* strongFile = nullptr;
 #ifdef CHESSICAL_NETFILE
