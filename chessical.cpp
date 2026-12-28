@@ -3860,7 +3860,14 @@ private:
 
     inline bool searchStopped() const { return abortPly != NO_ABORT || nodes >= maxNodes; }
     //has to come before anything that is learned or looked up at that ply
-    inline void setKeys(int ply) { const Keys k = keysOf(positions[ply]); Strong::Ply& p = strongState->ply[ply]; p.keyPawns = k.pawns; p.keyMinor = k.minor; p.keyWhite = k.white; p.keyBlack = k.black; }
+    //(what strongCorrection reads is requested from memory at once: the evaluation comes in between)
+    inline void setKeys(int ply)
+    {
+        const Keys k = keysOf(positions[ply]); Strong& S = *strongState; Strong::Ply& p = S.ply[ply]; p.keyPawns = k.pawns; p.keyMinor = k.minor; p.keyWhite = k.white; p.keyBlack = k.black;
+        const int us = positions[ply].SideToMove == WHITE ? 0 : 1;
+        __builtin_prefetch(&S.corrPawn[us][k.pawns]); __builtin_prefetch(&S.corrPieces[us][0][k.white]); __builtin_prefetch(&S.corrPieces[us][1][k.black]); __builtin_prefetch(&S.corrMinor[us][k.minor]);
+        if (ply > 1) __builtin_prefetch(&S.corrCont[S.ply[ply - 2].cont][S.ply[ply - 1].cont == Strong::NO_PIECE ? 0 : S.ply[ply - 1].cont]);
+    }
 
     int strongCorrection(int ply) const
     {
@@ -4060,8 +4067,8 @@ private:
         }
         else
         {
-            raw = judged != TT::NO_EVAL ? judged : hit && tt.eval != TT::NO_EVAL ? tt.eval : strongRaw(ply);
             setKeys(ply);
+            raw = judged != TT::NO_EVAL ? judged : hit && tt.eval != TT::NO_EVAL ? tt.eval : strongRaw(ply);
             const int correction = strongCorrection(ply);
             best = corrected(ply, raw, correction);
             const int stand = best;
