@@ -5,6 +5,7 @@
 //   selfplay <output file> <threads> <nodes per move> <seconds> <seed> [hash MB] [branches in %] [nodes per branch]
 //   selfplay tune <numbers> <iterations> <rate> <output file> <threads> <nodes per move> <seconds> <seed> [hash MB] [branches in %] [nodes per branch]
 //   selfplay match <numbers A> <numbers B> <output file> <threads> <nodes per move> <seconds> <seed> [hash MB]
+//   selfplay judge <games> <threads> <nodes per move> <nodes to judge a move> <games to use> <seed> <hash MB> <side 0> <side 1> ...
 //   selfplay expand <games> <output file> <threads> <nodes per branch> <branches in %> <seed> [hash MB]
 //   selfplay deepen <games> <output file> <threads> <nodes per position> <positions in %> <seed> [hash MB]
 //
@@ -20,8 +21,13 @@
 // for a node): what counts is nodes ^ 0.6 * time ^ 0.4. Tuned at equal nodes alone, a node got 10% dearer. The time alone would favor
 // speed too much: in longer games better decisions count for more than here and speed for less. The environment variable
 // CHESSICAL_TIME_SHARE sets another share than 0.4 (0: nodes, 1: time).
+// The nodes per move may be a mixture for tune and match: "4000:50,16000:35,64000:15" plays 50% of the pairs of games with 4000 nodes, and
+// so on. What helps short searches doesn't always help long ones.
 // 'match' (-DCHESSICAL_TUNE): two sets of numbers play each other in the same way, without branches; '-' for a set: the engine's own.
 // "<numbers>@<network.cbn>" for a side: with that network. Ten minutes give about 18,000 games with 2000 nodes per move, enough to see 5 Elo.
+// 'judge' (-DCHESSICAL_TUNE): several sides (as for match; "*0.5" at the end: with half the nodes) choose a move in the same positions, those
+// of whole games. Where they differ, a much longer search by side 0 tells what each move is worth. Printed is how much better or worse than
+// side 0 the others choose, in thousandths of the chance to win per move.
 // 'expand' adds branches to games that were played before. Its output has the same games, without the scores of the game itself.
 // 'deepen' searches positions of the games that train holds back (one game of 64) and their branches again with more nodes: a
 // yardstick for networks. The other positions get no score.
@@ -49,7 +55,7 @@ using namespace arch_x86_64_v3_pext;
 
 struct Written { uint16_t move; int16_t score; };
 struct Branch { uint16_t ply, move; int16_t score; };
-struct Settings { i64 nodes, branchNodes; double seconds; u64 seed; int branching; };
+struct Settings { i64 nodes, branchNodes; double seconds; u64 seed; int branching; std::vector<std::pair<i64, int>> mix; };
 static std::atomic<i64> g_positions{ 0 }, g_branches{ 0 }, g_games{ 0 }, g_nodes{ 0 }, g_depth{ 0 }, g_searches{ 0 }, g_results[3];
 
 // ---- the numbers of the search: every thread has its own
@@ -299,18 +305,26 @@ static void work(FILE* file, std::mutex& mu, int id, const Settings& o, Tuner* t
     Player a, b; a.rng.seed(rng()); b.rng.seed(rng());
     std::vector<u8> out;
     use(g_numbers);
+    Settings now = o;
     while (std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() < o.seconds)
     {
+        if (!o.mix.empty())
+        {
+            int all = 0; for (auto& m : o.mix) all += m.second;
+            int at = (int)(rng() % (u64)all); size_t i = 0;
+            while (at >= o.mix[i].second) at -= o.mix[i++].second;
+            now.nodes = now.branchNodes = o.mix[i].first;
+        }
         if (match)
         {
             a.numbers = match[0]; b.numbers = match[1];
             std::vector<Move> opening; int first;
-            do { opening = randomOpening(rng); first = id & 1 ? playGame(a, b, opening, false, o, rng, out) : playGame(b, a, opening, false, o, rng, out); } while (first < 0);
-            const int second = id & 1 ? playGame(b, a, opening, true, o, rng, out) : playGame(a, b, opening, true, o, rng, out);
+            do { opening = randomOpening(rng); first = id & 1 ? playGame(a, b, opening, false, now, rng, out) : playGame(b, a, opening, false, now, rng, out); } while (first < 0);
+            const int second = id & 1 ? playGame(b, a, opening, true, now, rng, out) : playGame(a, b, opening, true, now, rng, out);
             std::lock_guard<std::mutex> lock(mu);
             g_pairs[id & 1 ? first + 2 - second : second + 2 - first]++;
         }
-        else if (!tuner) playGame(a, a, randomOpening(rng), false, o, rng, out);
+        else if (!tuner) playGame(a, a, randomOpening(rng), false, now, rng, out);
 #ifdef CHESSICAL_TUNE
         else
         {
@@ -318,14 +332,76 @@ static void work(FILE* file, std::mutex& mu, int id, const Settings& o, Tuner* t
             if (!tuner->next(t)) break;
             a.numbers = t.set[0]; b.numbers = t.set[1];
             std::vector<Move> opening; int first;
-            do { opening = randomOpening(rng); first = playGame(a, b, opening, false, o, rng, out); } while (first < 0);
-            tuner->learn(t, first - playGame(b, a, opening, true, o, rng, out));
+            do { opening = randomOpening(rng); first = playGame(a, b, opening, false, now, rng, out); } while (first < 0);
+            tuner->learn(t, first - playGame(b, a, opening, true, now, rng, out));
         }
 #endif
         if (out.size() > 1 << 16) { std::lock_guard<std::mutex> lock(mu); std::fwrite(out.data(), 1, out.size(), file); std::fflush(file); out.clear(); }
     }
     std::lock_guard<std::mutex> lock(mu); std::fwrite(out.data(), 1, out.size(), file); std::fflush(file);
 }
+
+#ifdef CHESSICAL_TUNE
+struct Side { Numbers numbers; double share = 1; std::string name; };
+struct Tally { double sum = 0, squares = 0; i64 differ = 0; };
+static i64 g_judged = 0;
+static void judge(const std::vector<u8>& bytes, const std::vector<size_t>& games, std::atomic<size_t>& next, std::mutex& mu, const std::vector<Side>& sides, i64 nodes, i64 deep, std::vector<Tally>& total)
+{
+    const size_t n = sides.size();
+    std::vector<std::unique_ptr<Player>> players; for (size_t i = 0; i <= n; i++) { players.push_back(std::make_unique<Player>()); players[i]->numbers = sides[i < n ? i : 0].numbers; }
+    Player& referee = *players[n];
+    std::vector<Tally> mine(n); i64 positions = 0;
+    auto u16 = [&](size_t i) { return (int)bytes[i] | (int)bytes[i + 1] << 8; };
+    for (size_t g; (g = next.fetch_add(1)) < games.size();)
+    {
+        const size_t p = games[g]; const int count = u16(p), random = bytes[p + 3];
+        for (auto& x : players) x->begin(x->rng() ^ (g * 0x9E3779B97F4A7C15ULL + 1 + (u64)(&x - &players[0]) * 0xD6E8FEB86659FD93ULL), true);
+        int half = 0;
+        for (int ply = 0; ply < count; ply++)
+        {
+            const Move played = TT::fromMove16(players[0]->board, (u32)u16(p + 8 + 4 * (size_t)ply));
+            if (played.isNull()) break;
+            if (ply >= random)
+            {
+                std::vector<Move> chosen(n); int score = 0;
+                for (size_t i = 0; i < n; i++)
+                {
+                    Player& x = *players[i]; use(x.numbers);
+                    const int v = x.search(x.board, x.seen, half, (i64)((double)nodes * sides[i].share), chosen[i], false);
+                    if (i == 0) score = v;
+                }
+                bool same = true; for (size_t i = 1; i < n; i++) same = same && chosen[i] == chosen[0];
+                if (std::abs(score) < 600)
+                {
+                    positions++;
+                    std::vector<double> worth(n, 0);
+                    if (!same)
+                    {
+                        use(referee.numbers);
+                        for (size_t i = 0; i < n; i++)
+                        {
+                            size_t j = 0; while (chosen[j] != chosen[i]) j++;
+                            if (j < i) { worth[i] = worth[j]; continue; }
+                            Board x; x.play(referee.board, chosen[i]);
+                            Move list[256];
+                            if (!legalMoves(x, list)) { worth[i] = x.isChecked(x.SideToMove) ? 1 : 0.5; continue; }
+                            const int h = chosen[i].isQuiet() && (chosen[i].flags & P::TypeMask) != P::Pawn ? half + 1 : 0;
+                            Move best; worth[i] = 1 / (1 + std::exp(referee.search(x, referee.seen, h, deep, best, true) / 163.0));
+                        }
+                        for (size_t i = 1; i < n; i++) if (chosen[i] != chosen[0]) { const double d = worth[i] - worth[0]; mine[i].sum += d; mine[i].squares += d * d; mine[i].differ++; }
+                    }
+                }
+            }
+            half = played.isQuiet() && (played.flags & P::TypeMask) != P::Pawn ? half + 1 : 0;
+            for (auto& x : players) x->play(played, half == 0);
+        }
+        TT::generation++;
+    }
+    std::lock_guard<std::mutex> lock(mu);
+    g_judged += positions;
+    for (size_t i = 0; i < n; i++) { total[i].sum += mine[i].sum; total[i].squares += mine[i].squares; total[i].differ += mine[i].differ; }
+}
+#endif
 
 // adds branches to the games [from, to) of a file
 static void expand(const std::vector<u8>& bytes, const std::vector<size_t>& games, std::atomic<size_t>& next, FILE* file, std::mutex& mu, int id, u64 seed, int branching, i64 branchNodes, bool deepen)
@@ -391,9 +467,72 @@ static void expand(const std::vector<u8>& bytes, const std::vector<size_t>& game
     std::lock_guard<std::mutex> lock(mu); std::fwrite(out.data(), 1, out.size(), file); std::fflush(file);
 }
 
+#ifdef CHESSICAL_TUNE
+//"<numbers or ->[@<network>][*<share of the nodes>]"
+static bool readSide(std::string text, Side& side)
+{
+    side.name = text; const Numbers own = g_numbers;
+    if (const size_t star = text.find('*'); star != std::string::npos) { side.share = std::stod(text.substr(star + 1)); text.resize(star); }
+    const size_t at = text.find('@'); const std::string numbers = text.substr(0, at);
+    const bool ok = numbers == "-" || readNumbers(numbers.c_str(), nullptr, nullptr);
+    side.numbers = g_numbers; g_numbers = own;
+    if (!ok) return false;
+    if (at == std::string::npos) return true;
+    auto* w = new (std::align_val_t(64)) Big::Weights; side.numbers.net = w;
+    if (Big::load(text.c_str() + at + 1, *w)) return true;
+    std::printf("can't use %s\n", text.c_str() + at + 1); return false;
+}
+static bool readFile(const char* name, std::vector<u8>& bytes, std::vector<size_t>& starts)
+{
+    FILE* f = std::fopen(name, "rb");
+    if (!f) { std::printf("can't read %s\n", name); return false; }
+    std::fseek(f, 0, SEEK_END); bytes.resize((size_t)std::ftell(f)); std::fseek(f, 0, SEEK_SET);
+    if (std::fread(bytes.data(), 1, bytes.size(), f) != bytes.size()) return false;
+    std::fclose(f);
+    auto u16 = [&](size_t i) { return (size_t)bytes[i] | (size_t)bytes[i + 1] << 8; };
+    for (size_t at = 0; at + 8 <= bytes.size();) { const size_t size = 8 + 4 * u16(at) + 6 * u16(at + 4); if (at + size > bytes.size()) break; starts.push_back(at); at += size; }
+    return true;
+}
+static int judgeMain(const std::vector<std::string>& a)        // <games> <threads> <nodes> <deep> <games to use> <seed> <hash> <side 0> <side 1> ...
+{
+    if (a.size() < 9) { std::printf("selfplay judge <games> <threads> <nodes per move> <nodes to judge a move> <games to use> <seed> <hash MB> <side 0> <side 1> ...\n"); return 1; }
+    std::vector<Side> sides(a.size() - 7);
+    for (size_t i = 7; i < a.size(); i++) if (!readSide(a[i], sides[i - 7])) return 1;
+    std::vector<u8> bytes; std::vector<size_t> starts;
+    if (!readFile(a[0].c_str(), bytes, starts)) return 1;
+    std::mt19937_64 rng(std::stoull(a[5])); std::shuffle(starts.begin(), starts.end(), rng);
+    starts.resize(std::min(starts.size(), (size_t)std::stoll(a[4])));
+    const int threads = std::stoi(a[1]);
+    TT::clearThreads = threads; TT::resize(std::stoi(a[6]));
+    const auto t0 = std::chrono::steady_clock::now();
+    std::atomic<size_t> next{ 0 }; std::mutex mu; std::vector<Tally> total(sides.size()); std::vector<std::thread> pool;
+    for (int t = 0; t < threads; t++) pool.emplace_back([&] { judge(bytes, starts, next, mu, sides, std::stoll(a[2]), std::stoll(a[3]), total); });
+    for (auto& t : pool) t.join();
+    std::printf("%zu games, %lld positions, %.0f s\n", starts.size(), (long long)g_judged, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+    for (size_t i = 1; i < sides.size(); i++)
+    {
+        const double n = (double)std::max<i64>(1, g_judged), mean = total[i].sum / n, se = std::sqrt(std::max(0.0, total[i].squares / n - mean * mean) / n);
+        std::printf("%-36s %+.3f +- %.3f  (%.1f errors)  other moves %.1f%%\n", sides[i].name.c_str(), 1000 * mean, 1000 * se, mean / std::max(1e-12, se), 100.0 * (double)total[i].differ / n);
+    }
+    return 0;
+}
+#endif
+
 int main(int argc, char** argv)
 {
     std::vector<std::string> a(argv + 1, argv + argc);
+#ifdef CHESSICAL_TUNE
+    if (!a.empty() && a[0] == "judge")
+    {
+        initBitboards(); initZobrist();
+        bool network = Ev::readNetwork(CHESSICAL_NETWORK) && (!*CHESSICAL_STRONG_NETWORK || Big::readNetwork(CHESSICAL_STRONG_NETWORK));
+        if (const char* file = std::getenv("CHESSICAL_STRONG_NET")) network = network && Big::load(file);
+        if (!network) { std::printf("no matching network\n"); return 1; }
+        Ev::init();
+        a.erase(a.begin());
+        return judgeMain(a);
+    }
+#endif
     const std::string mode = !a.empty() && (a[0] == "tune" || a[0] == "match" || a[0] == "expand" || a[0] == "deepen") ? a[0] : "";
     if (!mode.empty()) a.erase(a.begin());
     std::string tuneFile; double iterations = 0, rate = 0;
@@ -413,6 +552,8 @@ int main(int argc, char** argv)
         return 1;
     }
     const int threads = std::stoi(a[1]); const i64 nodes = std::stoll(a[2]); const u64 seed = std::stoull(a[4]);
+    std::vector<std::pair<i64, int>> mix;
+    if (a[2].find(':') != std::string::npos) { std::stringstream parts(a[2]); std::string part; while (std::getline(parts, part, ',')) { const size_t c = part.find(':'); if (c == std::string::npos) { std::printf("nodes: %s?\n", a[2].c_str()); return 1; } mix.push_back({ std::stoll(part.substr(0, c)), std::stoi(part.substr(c + 1)) }); } }
     initBitboards(); initZobrist();
     bool network = Ev::readNetwork(CHESSICAL_NETWORK) && (!*CHESSICAL_STRONG_NETWORK || Big::readNetwork(CHESSICAL_STRONG_NETWORK));
 #ifdef CHESSICAL_NETFILE
@@ -453,7 +594,7 @@ int main(int argc, char** argv)
     std::mutex mu; std::vector<std::thread> pool;
     const auto t0 = std::chrono::steady_clock::now();
     std::vector<u8> bytes; std::vector<size_t> starts; std::atomic<size_t> next{ 0 };
-    const Settings o{ nodes, a.size() > 7 ? std::stoll(a[7]) : nodes, std::stod(a[3]), seed, a.size() > 6 ? std::stoi(a[6]) : sides[0].empty() ? 35 : 0 };
+    const Settings o{ nodes, a.size() > 7 ? std::stoll(a[7]) : nodes, std::stod(a[3]), seed, a.size() > 6 ? std::stoi(a[6]) : sides[0].empty() ? 35 : 0, mix };
     if (old)
     {
         FILE* f = std::fopen(games.c_str(), "rb");

@@ -118,9 +118,22 @@ The last two lines show why ideas are now tested on top of the tuned numbers, or
 
 The tuning games are saved as training data (`arena ... -games`), but see above.
 
+### Tried on 28 December and not used
+
+| Idea | Conditions | Elo |
+|---|---|---|
+| Continuation history apart for moves after captures | 3000 nodes and time, 9141 games | 0 (-6 to +5) |
+| Futility pruning for good captures, too (200 centipawns more) | the same, 10205 games | -2 (-7 to +3) |
+| 4 threads: half of the helpers one iteration ahead | 1 s + 10 ms, 300 games | -17 (-36 to +1) |
+| 4 threads: every thread finishes its own iterations | 1 s + 10 ms, 400 games | -6 (-23 to +10) |
+
+For comparison: **4 threads against 1: +105 (+73 to +140)**, 160 games at 1 s + 10 ms on 4 cores.
+
+**Judging moves instead of playing games** (`selfplay judge`): several sets of numbers choose a move in the same positions, and a search ten times as long tells what the moves are worth. In 25,000 positions half the nodes cost 0.0053 of the chance to win per move, 1.5 times the nodes gained 0.0023. But six sets moved at random (-108 Elo on average in games) lost only 0.0022, the first tuned set (about -35 Elo) 0.0032. So it doesn't measure playing strength well enough for tuning, and per second it is no more precise than games. Even identical numbers choose another move in 34% of the positions (3000 nodes, another key in the hash table).
+
 ### clang makes a faster engine than g++
 
-Same source, same nodes: strong mode takes 11% less time with clang 18 than with g++ 13, the exact mode 7% less. The usual options (inlining, link-time optimization, tuning for one CPU, no hardening) change nothing. All four CPU levels build with clang now and search the same nodes. To be compared on Windows, with a profile-guided build of both (MSYS2 has a clang package).
+Same source, same nodes: strong mode takes 11% less time with clang 18 than with g++ 13, the exact mode 7% less. The usual options (inlining, link-time optimization, tuning for one CPU, no hardening) change nothing. All four CPU levels build with clang now and search the same nodes. To be compared on Windows (MSYS2 has a clang package). A profile-guided build brings nothing with either compiler (clang tried on 28 December with a profile runtime of its own: 1.96 against 1.93 s).
 
 So the large network understands more and costs speed: 2.6 against 2.95 million nodes per second. AVX-512 (+1%) and weights of one byte (no gain) don't help, the time goes into reading memory.
 
