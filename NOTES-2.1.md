@@ -18,6 +18,7 @@ State of the branch, results so far and the next step. Everything here was measu
 - **Limit of the network 300 instead of 150 centipawns**: +36 Elo (+17 to +55) at equal depth. The tables alone rule out fewer moves, so the engine needs about 11% more time to the same depth (about 14 Elo). A limit of 200 costs 4% time and is 23 Elo weaker than 300, a limit of 450 is no better and costs another 12%. The README still says 150.
 - **Time control**: more time after an iteration that changed the best move, less when the last four iterations agree. The time is planned for 50 moves at the start, and for fewer as the game goes on. **+24 Elo (+13 to +35)** in 2400 games at 1 s + 10 ms, no game lost on time.
 - **Pawn moves at the leaves** are compared with alpha all at once: 2% faster.
+- **No evaluation twice**: when the preview of a move shows that it could matter, the position after it gets the evaluation that is known by then: 1 to 2% faster. Moves of the king into another area share their preview: up to 2% faster with large networks.
 - **Self-checking build** (`-DCHESSICAL_CHECK`, command `selfcheck`): compares every evaluation, every move judged without playing it, every move left out, every hash key and every skipped test with the long way. Six planted bugs were all found.
 
 ## How the network was trained
@@ -53,7 +54,7 @@ How networks are compared without games: the errors on 160,000 positions searche
 - Iterations in steps of two plies: 9 to 16% faster to depths 7 and 8, 6% slower to depth 9.
 - Killer moves before captures at the leaves when the side is ahead: 40 to 200% slower.
 - Captures of defended pieces by more valuable ones behind the killer moves at the leaves: 0.4% faster at best. With a full exchange evaluation 5% slower.
-- A network in two parts, a small one with a wide limit and a large one with a narrow limit, so that the first decides most moves: about 10 Elo weaker by its errors, about as much as it could save in time.
+- A network in two parts, a small one with a wide limit and a large one with a narrow limit, so that the first decides most moves: 7 to 13 Elo weaker by its errors, about as much as it could save in time.
 - Special rules for drawn endgames: only about 2% of the training games end drawn although the engine sees a clear advantage, and most of those are hard but won.
 
 ## Next step

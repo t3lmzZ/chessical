@@ -934,6 +934,8 @@ struct Board
     int SideToMove = WHITE;
     Evaluation Eval;
     bool Safe = false;          // the side to move is certainly not in check (the last move certainly gave none)
+    static constexpr int NoValue = INT_MIN;
+    int Value = NoValue;        // the evaluation, if it was already computed to decide whether the last move could matter
     u64 ZobristHash = 0;
     // the neurons of the evaluation network, [0] seen by white, [1] by black. Computed only when an evaluation needs them
     // (NetReady), from the position before (see Searcher::needNet): most positions never do
@@ -966,14 +968,20 @@ struct Board
     }
     __attribute__((noinline)) void refreshNet(int side, NetCache& cache)
     {
-        const int x = View[side], m = 2 * Area[side] + (x & 1);
+        const int16_t* const n = cachedNet(side, View[side], Area[side], 0, cache);
+        for (int i = 0; i < Ev::Hidden; i += Ev::Lanes) Ev::store(Net[side] + i, Ev::load(n + i));
+    }
+    //the cached neurons of one side for a view and an area, brought up to date with this board without the pieces in 'left'
+    const int16_t* cachedNet(int side, int x, int area, u64 left, NetCache& cache) const
+    {
+        const int m = 2 * area + (x & 1);
         int16_t* const n = cache.n[side][m];
         for (int c = 0; c < 2; c++)
             for (int t = 0; t < 6; t++)
             {
                 u64& old = cache.bb[side][m][c][t];
-                const u64 now = BB[c] & BB[t + 2];
-                const int16_t (*rows)[Ev::Hidden] = Ev::Features[Area[side]] + (c == side ? 0 : 384) + t * 64;
+                const u64 now = BB[c] & BB[t + 2] & ~left;
+                const int16_t (*rows)[Ev::Hidden] = Ev::Features[area] + (c == side ? 0 : 384) + t * 64;
                 for (u64 bits = now & ~old; bits; bits = ClearLSB(bits))
                 {
                     const int16_t* const row = rows[LSB(bits) ^ x];
@@ -986,7 +994,7 @@ struct Board
                 }
                 old = now;
             }
-        for (int i = 0; i < Ev::Hidden; i += Ev::Lanes) Ev::store(Net[side] + i, Ev::load(n + i));
+        return n;
     }
     inline void setView(int side, int king) { View[side] = (u8)((side ? 56 : 0) ^ ((king & 4) ? 7 : 0)); Area[side] = Ev::Areas == 1 ? 0 : Ev::KingArea[king ^ View[side]]; }
     //does a king move change the way its side sees the board: another half (mirrored) or another area?
@@ -1051,11 +1059,11 @@ struct Board
         return std::clamp((Ev::sum32(s) + Ev::OutputBias[set]) >> Ev::NetShift, -Ev::NetLimit, Ev::NetLimit);
     }
     //the same for all quiet moves of one piece: what they have in common, the neurons without the piece, is computed once
-    struct Lifted { bool ready = false; const int16_t (*rows[2])[Ev::Hidden]; alignas(32) int16_t n[2][Ev::Hidden]; };
+    //(a king that changes its view: its own side's neurons come from the cache, without the king)
+    struct Lifted { bool ready = false; int kingView = -1; const int16_t* kingNet = nullptr; const int16_t (*rows[2])[Ev::Hidden]; alignas(32) int16_t n[2][Ev::Hidden]; };
     inline int netAfterQuiet(const Move& m, Lifted& piece, NetCache& cache) const
     {
         const int mover = SideToMove == WHITE ? 0 : 1, set = pieceSet();
-        if (__builtin_expect((m.flags & P::TypeMask) == P::King && changesView(mover, m), 0)) return netAfterPlaying(m, cache);
         if (!piece.ready)
         {
             piece.ready = true;
@@ -1067,9 +1075,16 @@ struct Board
             }
         }
         Ev::Vec s = Ev::zero();
+        const bool newView = __builtin_expect((m.flags & P::TypeMask) == P::King && changesView(mover, m), 0);
         for (int side = 0; side < 2; side++)
         {
-            const int16_t* const n = piece.n[side], * const arrived = piece.rows[side][m.to ^ View[side]], * const weights = Ev::Output[set][side == mover ? 1 : 0];
+            const int16_t* n = piece.n[side], * arrived = piece.rows[side][m.to ^ View[side]], * const weights = Ev::Output[set][side == mover ? 1 : 0];
+            if (__builtin_expect(newView && side == mover, 0))
+            {
+                const int x = (side ? 56 : 0) ^ ((m.to & 4) ? 7 : 0), area = Ev::Areas == 1 ? 0 : Ev::KingArea[m.to ^ x], view = 2 * area + (x & 1);
+                if (piece.kingView != view) { piece.kingView = view; piece.kingNet = cachedNet(side, x, area, 1ULL << m.from, cache); }
+                n = piece.kingNet; arrived = Ev::Features[area][((P::King >> 2) - 1) * 64 + (m.to ^ x)];
+            }
             for (int i = 0; i < Ev::Hidden; i += Ev::Lanes)
                 s = Ev::add32(s, Ev::weigh(Ev::clip(Ev::add(Ev::load(n + i), Ev::load(arrived + i))), Ev::load(weights + i)));
         }
@@ -1253,6 +1268,7 @@ struct Board
         const Board& b;
         const int ply;
         int packed, ph, flip, idx, limit, low, high, alpha;
+        int value = NoValue;            // the evaluation after the move last judged, seen by the opponent, if the network was asked
         LeafView(Searcher& searcher, const Board& board, int atPly, int a)
             : self(searcher), b(board), ply(atPly), packed(b.SideToMove * b.Eval.packed), ph(b.Eval.ph), flip(b.SideToMove == WHITE ? 56 : 0), idx(phaseIndex(ph)) { setAlpha(a); }
         //limit: the smallest value of s that counts as > alpha if the network says 0; below 'low' nothing it says can help,
@@ -1269,15 +1285,25 @@ struct Board
         static inline int blend(int i, int mg, int eg) { return Ev::PhaseOne * eg + i * (mg - eg); }
         inline bool atMostAlpha(int s, const Move& m)
         {
-            const bool result = s < low || (s < high && s < limit + Ev::PhaseOne * netAfter(m));
+            value = NoValue;
+            const bool result = s < low || (s < high && decide(s, netAfter(m)));
             CHESSICAL_SELFCHECK(if (result) Check::leftOut(b, m, alpha);)
             return result;
+        }
+        //a move that isn't ruled out is searched next: the position after it gets the evaluation that is known now
+        inline bool decide(int s, int network)
+        {
+            const int after = Ev::PhaseOne * network - s;
+            if (after > -limit) return true;
+            value = std::clamp(after >> Ev::PhaseShift, -Ev::MaxEval, Ev::MaxEval);
+            return false;
         }
         inline int netAfter(const Move& m);                         // (both defined after Searcher)
         inline int netAfter(const Move& m, Board::Lifted& piece);
         inline bool atMostAlpha(int s, const Move& m, Board::Lifted& piece)      // a quiet move, 'piece' shared by all moves of it
         {
-            const bool result = s < low || (s < high && s < limit + Ev::PhaseOne * netAfter(m, piece));
+            value = NoValue;
+            const bool result = s < low || (s < high && decide(s, netAfter(m, piece)));
             CHESSICAL_SELFCHECK(if (result) Check::leftOut(b, m, alpha);)
             return result;
         }
@@ -1378,6 +1404,7 @@ struct Board
         EnPassant = type == P::Pawn ? (white ? (bbTo >> 8) & (bbFrom << 8) : (bbTo << 8) & (bbFrom >> 8)) : 0;   // a double push
         SideToMove = -from.SideToMove;
         Safe = false;
+        Value = NoValue;
         NetReady = false;
         Last = move;
         if (move.flags >= 32) playSpecial(move, white, bbTo);
@@ -2813,13 +2840,14 @@ private:
         inline bool search(const Move& m, int s0)
         {
             const bool noCheck = Board::givesNoCheck(m, ci);
+            view.value = Board::NoValue;
             if (noCheck && view.atMostAlpha(s0, m)) { self.nodes++; return false; }
             return searchChild(m, noCheck);
         }
         inline bool searchChild(const Move& m, bool noCheck)
         {
             if (!nxt.playQuiet(current, m, Board::needsTest(m, testMask))) return false;
-            nxt.Safe = noCheck;
+            nxt.Safe = noCheck; nxt.Value = view.value;
             played++;
             const int s = -self.evaluateQuiet(ply + 1, -beta, -alpha, gen);
             if (self.unwinding(ply, result)) return true;
@@ -2874,12 +2902,14 @@ private:
                 const u32 pk = m.pack();
                 if (pk == done[0] || pk == done[1] || pk == done[2]) continue;
                 const bool noCheck = !((checks >> m.to) & 1);
+                view.value = Board::NoValue;
                 if (noCheck)
                 {
                     const int p = base + Ev::PackedTables[pm | (m.to ^ view.flip)];
                     if (view.atMostAlpha(Board::LeafView::blend(view.idx, Board::LeafView::mgOf(p), Board::LeafView::egOf(p)), m, lifted)) { self.nodes++; continue; }
                 }
                 if (searchChild(m, noCheck)) return true;
+                lifted.kingView = -1;                           // (the search may have changed the cache its neurons are in)
             }
             return false;
         }
@@ -3071,6 +3101,7 @@ private:
         nodes++;
         const Board& current = positions[ply];
         CHESSICAL_SELFCHECK(if (current.Safe) Check::notInCheck(current);)
+        CHESSICAL_SELFCHECK(if (current.Value != Board::NoValue) Check::evaluation(current, current.Value);)
         if (!current.Safe && current.isChecked(current.SideToMove)) return evaluateEvasions(ply, alpha, beta, gen);
 
         //stand pat. Often the tables alone show that it is at least beta, or at most alpha, whatever the network says
@@ -3078,7 +3109,7 @@ private:
         if (beta <= Ev::MaxEval && tables - Ev::NetRange >= beta * Ev::PhaseOne) return beta;
         if (alpha < -Ev::MaxEval || tables + Ev::NetRange > alpha * Ev::PhaseOne)
         {
-            const int standPat = evaluationAt(ply);
+            const int standPat = current.Value != Board::NoValue ? current.Value : evaluationAt(ply);
             if (standPat >= beta) return beta;
             if (standPat > alpha) alpha = standPat;
         }
@@ -3098,9 +3129,10 @@ private:
             const Move m = moves[i];
             const bool noCheck = Board::givesNoCheck(m, ci);
             if (alpha != view.alpha) view.setAlpha(alpha);
+            view.value = Board::NoValue;
             if (noCheck && view.atMostAlpha(tablesAfter(scores[i]), m)) { nodes++; continue; }
             if (!nxt.playQuiet(current, m, Board::needsTest(m, testMask))) continue;
-            nxt.Safe = noCheck;
+            nxt.Safe = noCheck; nxt.Value = view.value;
             const int s = -evaluateQuiet(ply + 1, -beta, -alpha, gen);
             if (s >= beta) return beta;
             if (s > alpha) alpha = s;
