@@ -368,6 +368,11 @@ namespace Tune
     X(RfpCorr, 4) X(Phase, 36) X(NullMax, 3) X(IirPv, 1) X(LmrPvNode, 4) X(LmrAll, 5) X(FutLow, 5) \
     X(IirShallow, 99) X(QHash, 0) X(QCount, 99) X(LmrNoMove, 0) X(LowPly, 0) X(HashMin, 0) X(HistAge, 100) X(Optimism, 0) X(BadQuiet, 0) X(ProbLess, 4) X(SoftNodes, 0) \
     X(LmrExtend, 0) X(PriorCapture, 0) X(ImproveBeta, 0) X(LmrDelta, 0) X(MalusIndex, 0) \
+    X(Tempo, 0) X(Fifty, 200) X(TTCutDepth, 5) X(SingularTT, 3) X(NullTTCap, 0) X(LmpDepth, 16) X(LmpNot, 50) X(FutDepth, 9) X(HistDepth, 5) X(SeeDepth, 9) \
+    X(RazorDepth, 4) X(BonusLess, 60) X(MalusLess, 60) X(BonusHigh, 60) X(EvalHistMax, 1400) X(HindUp, 48) X(HindDown, 16) X(Worse, 5) X(AlphaMax, 12) \
+    X(DeeperDepth, 2) X(CutoffsMin, 2) X(ThreatMinor, 40) X(ThreatRook, 70) X(ThreatQueen, 110) X(SeeOrder, 64) X(ImproveBy, 0) X(NullVerify, 14) \
+    X(LmrHashDepth, 0) X(LmrRecapture, 0) X(LmrEscape, 0) X(LmrInto, 0) X(LmrBelow, 0) X(LmrWorse, 0) X(LmrSingular, 0) X(LmrRaised, 0) X(RfpNoHit, 0) X(RfpHistory, 0) \
+    X(NullImprove, 0) X(SingularPv, 100) X(ContBonus, 100) X(CapBonus, 100) X(CapMalus, 100) X(FutCapHist, 0) X(LmpWorse, 0) X(DoubleCap, 0) \
     X(TimeDiv, 23) X(TimeInc, 79) X(TimeSoft, 77) X(TimeMost, 350) X(TimeEarly, 89) X(TimeStable, 163) X(TimeStep, 18) X(TimeNodes, 176) X(TimeShare, 113) X(TimeFall, 20) X(TimeFallNow, 9)
 #define X(name, value) CHESSICAL_TUNABLE S_##name = value;
     CHESSICAL_STRONG_TUNABLES(X)
@@ -3414,6 +3419,7 @@ public:
         {
             int eval = 0, halfmoves = 0, cont = NO_PIECE, pvLength = 0, cutoffs = 0, reduced = 0;
             int judged = -32768;                // the evaluation, if the node before has asked for it already (else TT::NO_EVAL)
+            int cameHistory = 0;                // the history of the move that led here
             bool ttPv = false, inCheck = false;
             u32 keyPawns = 0, keyMinor = 0, keyWhite = 0, keyBlack = 0;     // see keysOf
             u64 threats = 0;                    // the squares the opponent attacks
@@ -3605,7 +3611,7 @@ private:
     //the evaluation with what was learned; 'raw' is the evaluation itself
     inline int corrected(int ply, int raw, int correction) const
     {
-        int v = raw * (200 - strongState->ply[ply].halfmoves) / 200;
+        int v = raw * (Tune::S_Fifty - strongState->ply[ply].halfmoves) / Tune::S_Fifty + Tune::S_Tempo;
         if (Tune::S_Phase) v = v * (1024 + Tune::S_Phase * (std::min(positions[ply].Eval.ph, Ev::PhaseOne) - Ev::PhaseOne / 2) / (Ev::PhaseOne / 2)) / 1024;       // more with more pieces
         if (Tune::S_Optimism) v += (ply & 1 ? -1 : 1) * strongState->optimism;
         return std::clamp(v + correction, -Ev::MaxEval, Ev::MaxEval);
@@ -3710,8 +3716,8 @@ private:
         if (ply > 3) learn(S.cont[S.ply[ply - 4].cont][pt], bonus, Strong::HIST_MAX);
     }
     inline int16_t& captureHistory(const Move& m) { return strongState->capture[pieceTo(m) >> 6][m.to][m.target >> 2]; }
-    static inline int bonusFor(int d) { return std::min(Tune::S_Bonus * d - 60, Tune::S_BonusMax); }
-    static inline int malusFor(int d) { return std::min(Tune::S_Malus * d - 60, Tune::S_MalusMax); }
+    static inline int bonusFor(int d) { return std::min(Tune::S_Bonus * d - Tune::S_BonusLess, Tune::S_BonusMax); }
+    static inline int malusFor(int d) { return std::min(Tune::S_Malus * d - Tune::S_MalusLess, Tune::S_MalusMax); }
 
     int strongQuiet(int ply, int alpha, int beta, MoveGen gen)
     {
@@ -3863,7 +3869,7 @@ private:
         Move bm = hit ? TT::fromMove16(current, tt.move) : Move();
         const Move previous = ply > 0 ? played[ply - 1] : Move();
         if (!bm.isNull()) TT::prefetch(current.hashAfter(bm));
-        if (hit && !pv && tt.depth >= d && here.halfmoves < 90 && TT::cuts(tt.type, tt.score, alpha, beta) && (d > 5 || !Tune::S_TTCutNode || cutNode == (tt.score >= beta)))
+        if (hit && !pv && tt.depth >= d && here.halfmoves < 90 && TT::cuts(tt.type, tt.score, alpha, beta) && (d > Tune::S_TTCutDepth || !Tune::S_TTCutNode || cutNode == (tt.score >= beta)))
         {
             if (tt.score >= beta && !bm.isNull() && bm.isQuiet() && Tune::S_TTHist) { findThreats(current, here); setKeys(ply); learnQuiet(ply, bm, bonusFor(d) * Tune::S_TTHist / 100); }
             return tt.score;
@@ -3895,14 +3901,14 @@ private:
             eval = here.eval;
             if (hit && TT::cuts(tt.type, tt.score, eval, eval + 1) && !Ev::isCheckmate(tt.score)) eval = tt.score;
             const int before = ply >= 2 && S.ply[ply - 2].eval != NO_EVAL ? S.ply[ply - 2].eval : ply >= 4 ? S.ply[ply - 4].eval : NO_EVAL;
-            improving = before != NO_EVAL && here.eval > before;
+            improving = before != NO_EVAL && here.eval > before + Tune::S_ImproveBy;
             if (ply > 0 && S.ply[ply - 1].eval != NO_EVAL)
             {
-                worsening = here.eval > 5 - S.ply[ply - 1].eval;                        // the opponent's last move made it worse for them
+                worsening = here.eval > Tune::S_Worse - S.ply[ply - 1].eval;                        // the opponent's last move made it worse for them
                 //a quiet move that made the evaluation better than it was: worth trying earlier next time
                 if (Tune::S_EvalHist && !singular && !previous.isNull() && previous.isQuiet())
                 {
-                    const int gain = std::clamp(-(S.ply[ply - 1].eval + here.eval) * Tune::S_EvalHist, -1400, 1400);
+                    const int gain = std::clamp(-(S.ply[ply - 1].eval + here.eval) * Tune::S_EvalHist, -Tune::S_EvalHistMax, Tune::S_EvalHistMax);
                     learn(S.quiet[current.SideToMove == WHITE ? 1 : 0][threatIndex(ply - 1, previous)][previous.from * 64 + previous.to], gain, Strong::HIST_MAX);
                 }
             }
@@ -3912,17 +3918,17 @@ private:
 
         if (Tune::S_Hindsight && !singular && !root && !inCheck)
         {
-            if (cameReduced >= 48 && !worsening) d++;                                       // the reduction was too much
-            else if (cameReduced >= 16 && d >= 2 && S.ply[ply - 1].eval != NO_EVAL && here.eval + S.ply[ply - 1].eval > Tune::S_HindSum) d--;
+            if (cameReduced >= Tune::S_HindUp && !worsening) d++;                                       // the reduction was too much
+            else if (cameReduced >= Tune::S_HindDown && d >= 2 && S.ply[ply - 1].eval != NO_EVAL && here.eval + S.ply[ply - 1].eval > Tune::S_HindSum) d--;
         }
 
         if (!pv && !inCheck && !singular)
         {
             //far above beta already: it will hold
             if (d <= Tune::S_RfpDepth && !(Tune::S_RfpPv && here.ttPv) && !Ev::isCheckmate(beta) && eval < Ev::MaxEval &&
-                eval - Tune::S_Rfp * (d - improving) + (worsening ? Tune::S_RfpWorse : 0) - std::abs(correction) * Tune::S_RfpCorr / 16 >= beta && eval >= beta && (bm.isNull() || ttCapture || !Tune::S_RfpMove)) return beta + (eval - beta) * Tune::S_BlendRfp / 100;
+                eval - (Tune::S_Rfp - (cutNode && !hit ? Tune::S_RfpNoHit : 0)) * (d - improving) + (worsening ? Tune::S_RfpWorse : 0) - (Tune::S_RfpHistory && !previous.isNull() && previous.isQuiet() ? here.cameHistory * Tune::S_RfpHistory / 16384 : 0) - std::abs(correction) * Tune::S_RfpCorr / 16 >= beta && eval >= beta && (bm.isNull() || ttCapture || !Tune::S_RfpMove)) return beta + (eval - beta) * Tune::S_BlendRfp / 100;
             //far below alpha: only captures could help
-            if (d <= 4 && !Ev::isCheckmate(alpha) && eval + Tune::S_Razor * d * d + Tune::S_RazorBase < alpha)
+            if (d <= Tune::S_RazorDepth && !Ev::isCheckmate(alpha) && eval + Tune::S_Razor * d * d + Tune::S_RazorBase < alpha)
             {
                 const int s = strongQuiet(ply, alpha, alpha + 1, gen);
                 if (searchStopped()) return 0;
@@ -3931,7 +3937,7 @@ private:
             //the opponent may move twice, and it still isn't enough
             if (d >= 2 && (cutNode || !Tune::S_NullCut) && eval >= beta && here.eval >= beta - Tune::S_NullSlope * d + Tune::S_NullMargin && pieces && !previous.isNull() && !Ev::isCheckmate(beta))
             {
-                const int r = Tune::S_NullBase + d * Tune::S_NullDepth / 128 + std::min((eval - beta) / Tune::S_NullDiv, Tune::S_NullMax);
+                const int r = Tune::S_NullBase + d * Tune::S_NullDepth / 128 + std::min((eval - beta) / Tune::S_NullDiv, Tune::S_NullMax) + (ttCapture ? Tune::S_NullTTCap : 0) + (improving ? Tune::S_NullImprove : 0);
                 Board& nxt = positions[ply + 1];
                 TT::prefetch(current.ZobristHash ^ ZobristSide ^ (current.EnPassant ? ZobristFlags[LSB(current.EnPassant)] : 0));
                 if (!Big::ready) needNet(ply); else if (!current.BigReady) computeBig(ply);
@@ -3945,7 +3951,7 @@ private:
                 if (searchStopped()) return 0;
                 if (s >= beta)
                 {
-                    if (d < 14) return Ev::isCheckmate(s) ? beta : s;
+                    if (d < Tune::S_NullVerify) return Ev::isCheckmate(s) ? beta : s;
                     const Move keep = played[ply - 1];
                     played[ply - 1] = Move();                                    // deep down: check it without a null move here
                     const int v = strong(ply, d - r, beta - 1, beta, false, gen);
@@ -3997,6 +4003,7 @@ private:
         const int firstMove = gen.next;
         int next = firstMove, end = firstMove, badFirst = 0, bad = 0;
         int quietNext = 0, quietEnd = 0;                    // quiet moves that wait until the bad captures were tried
+        int singularMove = 0, raised = 0;                   // the hash move is much better than the others; how often alpha was raised
         enum { Hash, GenCaptures, GoodCaptures, GenQuiets, QuietMoves, Bad, BadQuiets, Done } stage = bm.isNull() ? GenCaptures : Hash;
         bool skipQuiets = false, picked = false;            // picked: the best of the remaining moves is already in front
         u64 requested = bm.isNull() ? 0 : current.hashAfter(bm);     // the position whose table entry is on its way
@@ -4018,7 +4025,7 @@ private:
                 picked = false;
                 order = scores[next]; m = moves[next++];
                 if (m == bm) continue;
-                if (!seeAtLeast(current, m, -order / 64)) { moves[badFirst + bad] = m; scores[badFirst + bad] = order; bad++; continue; }
+                if (!seeAtLeast(current, m, -order / Tune::S_SeeOrder)) { moves[badFirst + bad] = m; scores[badFirst + bad] = order; bad++; continue; }
             }
             else if (stage == GenQuiets)
             {
@@ -4058,33 +4065,34 @@ private:
                 const int lmrDepth = std::max(0, d - (reduction(d, count + 1) - history * 16 / Tune::S_HistDiv2) / 16);
                 if (quiet)
                 {
-                    if (count >= (Tune::S_LmpBase + d * d) / (improving ? 1 : 2)) skipQuiets = true;
-                    if (!inCheck && noCheck && lmrDepth <= 9)
+                    if (count >= (Tune::S_LmpBase + d * d * Tune::S_LmpDepth / 16) * (improving ? 100 : Tune::S_LmpNot) / 100 - (worsening ? Tune::S_LmpWorse : 0)) skipQuiets = true;
+                    if (!inCheck && noCheck && lmrDepth <= Tune::S_FutDepth)
                     {
                         const int reach = here.eval + Tune::S_FutBase + Tune::S_Fut * lmrDepth + history * Tune::S_FutHist / 4096 + (best < here.eval - 20 ? Tune::S_FutLow : 0);
                         if (reach <= alpha) { if (Tune::S_FutSoft) best = std::max(best, reach); skipQuiets = true; continue; }     // (it might reach that much)
                     }
-                    if (lmrDepth <= 5 && history < -Tune::S_HistPrune * d) continue;
-                    if (m.flags < 32 && lmrDepth <= 9 && !seeAtLeast(current, m, -Tune::S_SeeQuiet * lmrDepth * lmrDepth)) continue;
+                    if (lmrDepth <= Tune::S_HistDepth && history < -Tune::S_HistPrune * d) continue;
+                    if (m.flags < 32 && lmrDepth <= Tune::S_SeeDepth && !seeAtLeast(current, m, -Tune::S_SeeQuiet * lmrDepth * lmrDepth)) continue;
                 }
                 else
                 {
-                    if (!inCheck && noCheck && lmrDepth <= 6 && stage == Bad && here.eval + Tune::S_FutCapture + Tune::S_FutCapture * lmrDepth + SeeValue[m.target >> 2] <= alpha) continue;
+                    if (!inCheck && noCheck && lmrDepth <= 6 && stage == Bad && here.eval + Tune::S_FutCapture + Tune::S_FutCapture * lmrDepth + SeeValue[m.target >> 2] + history * Tune::S_FutCapHist / 4096 <= alpha) continue;
                     if (stage == Bad && d <= 9 && !seeAtLeast(current, m, -Tune::S_SeeCapture * d - history * Tune::S_SeeHist / 4096)) continue;
                 }
             }
 
             // ---- is the hash move the only good one? Then it is searched deeper
             int extension = 0;
-            if (!root && !singular && m == bm && hit && d >= Tune::S_SingularDepth + (here.ttPv ? 1 : 0) && ply < 2 * depth && tt.depth >= d - 3 &&
+            if (!root && !singular && m == bm && hit && d >= Tune::S_SingularDepth + (here.ttPv ? 1 : 0) && ply < 2 * depth && tt.depth >= d - Tune::S_SingularTT &&
                 (tt.type == TT::Exact || tt.type == TT::GreaterOrEqual) && !Ev::isCheckmate(tt.score))
             {
-                const int target = tt.score - d * (here.ttPv && !pv ? 2 : 1) * Tune::S_Singular / 16;
+                const int target = tt.score - d * (here.ttPv && !pv ? 100 + Tune::S_SingularPv : 100) * Tune::S_Singular / 1600;
                 here.excluded = m;
                 const int s = strong(ply, (d - 1) / 2, target - 1, target, cutNode, gen);
                 here.excluded = Move();
                 if (searchStopped()) return 0;
-                if (s < target) extension = 1 + (!pv && s < target - Tune::S_Double) + (!pv && quiet && s < target - Tune::S_Triple);
+                singularMove = s < target;
+                if (s < target) extension = 1 + (!pv && s < target - Tune::S_Double - (quiet ? 0 : Tune::S_DoubleCap)) + (!pv && quiet && s < target - Tune::S_Triple);
                 else if (s >= beta && !Ev::isCheckmate(s)) return s;                          // several moves beat beta
                 else if (tt.score >= beta) extension = -Tune::S_Negative;
                 else if (cutNode) extension = -2;
@@ -4094,6 +4102,7 @@ private:
             nxt.Safe = noCheck;
             count++;
             strongPlayed(ply, m);
+            S.ply[ply + 1].cameHistory = history;
             //its table entry was only just requested: meanwhile the neurons, which are needed for most positions sooner or later
             if (Big::ready && nxt.ZobristHash != requested) computeBig(ply + 1);
             //the table's entry for the next move: requested now, it is there when that move's turn comes
@@ -4108,10 +4117,16 @@ private:
                 if (!quiet) r = r * Tune::S_LmrCapture / 100;
                 if (here.ttPv) r -= Tune::S_LmrPv + (hit && tt.type != TT::None && tt.score > alpha ? Tune::S_LmrPvScore : 0);
                 if (cutNode) r += Tune::S_CutNode + (bm.isNull() ? Tune::S_LmrNoMove : 0);
+                if (hit && tt.type != TT::None && tt.depth >= d) r -= Tune::S_LmrHashDepth;
+                if (!quiet && ply > 0 && m.to == previous.to && !previous.isNull()) r -= Tune::S_LmrRecapture;
+                if (quiet) { const u64 t = here.lesser[std::clamp(((m.flags & P::TypeMask) >> 2) - 3, 0, 2)]; r += (int)((t >> m.to) & 1) * Tune::S_LmrInto - (int)((t >> m.from) & 1) * Tune::S_LmrEscape; }
+                if (!inCheck) r += std::clamp(alpha - here.eval, -200, 400) * Tune::S_LmrBelow / 100;
+                if (worsening) r += Tune::S_LmrWorse;
+                r += singularMove * Tune::S_LmrSingular + raised * Tune::S_LmrRaised;
                 if (!improving) r += Tune::S_LmrImprove;
                 if (ttCapture) r += Tune::S_LmrTTCap;
                 if (!noCheck) r -= Tune::S_LmrCheck;
-                if (S.ply[ply + 1].cutoffs > 2) r += Tune::S_LmrCutoffs + (!pv && !cutNode ? Tune::S_LmrAll : 0);
+                if (S.ply[ply + 1].cutoffs > Tune::S_CutoffsMin) r += Tune::S_LmrCutoffs + (!pv && !cutNode ? Tune::S_LmrAll : 0);
                 if (pv) r -= Tune::S_LmrPvNode;
                 if (m == here.killers[0] || m == here.killers[1] || m == counterMove) r -= Tune::S_LmrKiller;
                 r -= std::abs(correction) * Tune::S_LmrCorr / 16;
@@ -4123,9 +4138,9 @@ private:
                 here.reduced = 0;
                 if (s > alpha && reduced < newDepth && !searchStopped())
                 {
-                    newDepth += (s > best + Tune::S_Deeper + 2 * newDepth) - (s < best + Tune::S_Shallower);
+                    newDepth += (s > best + Tune::S_Deeper + Tune::S_DeeperDepth * newDepth) - (s < best + Tune::S_Shallower);
                     if (newDepth > reduced) s = -strong(ply + 1, newDepth, -alpha - 1, -alpha, !cutNode, gen);
-                    if (quiet && !searchStopped() && (s <= alpha || s >= beta)) learnContinuation(ply, m, s <= alpha ? -malusFor(newDepth) : bonusFor(newDepth));
+                    if (quiet && !searchStopped() && (s <= alpha || s >= beta)) learnContinuation(ply, m, (s <= alpha ? -malusFor(newDepth) : bonusFor(newDepth)) * Tune::S_ContBonus / 100);
                 }
             }
             else if (!pv || count > 1) s = -strong(ply + 1, newDepth, -alpha - 1, -alpha, !cutNode, gen);
@@ -4145,7 +4160,7 @@ private:
                     if (s >= beta)
                     {
                         here.cutoffs++;
-                        const int bonus = bonusFor(d + (best > beta + 60 ? 1 : 0)), malus = malusFor(d);
+                        const int bonus = bonusFor(d + (best > beta + Tune::S_BonusHigh ? 1 : 0)), malus = malusFor(d);
                         if (quiet)
                         {
                             if (here.killers[0] != m) { here.killers[1] = here.killers[0]; here.killers[0] = m; }
@@ -4153,12 +4168,12 @@ private:
                             learnQuiet(ply, m, bonus);
                             for (int i = 0; i < triedQuiets; i++) learnQuiet(ply, quietsTried[i], Tune::S_MalusIndex ? -malus * 64 / (64 + Tune::S_MalusIndex * i) : -malus);
                         }
-                        else learn(captureHistory(m), bonus, Strong::HIST_MAX);
-                        for (int i = 0; i < triedCaptures; i++) learn(captureHistory(capturesTried[i]), -malus, Strong::HIST_MAX);
+                        else learn(captureHistory(m), bonus * Tune::S_CapBonus / 100, Strong::HIST_MAX);
+                        for (int i = 0; i < triedCaptures; i++) learn(captureHistory(capturesTried[i]), -malus * Tune::S_CapMalus / 100, Strong::HIST_MAX);
                         break;
                     }
-                    if (d > 2 && d < 12 && !Ev::isCheckmate(s) && Tune::S_AlphaDepth) d = std::max(1, d - Tune::S_AlphaDepth);      // the others are less likely to be better still
-                    alpha = s;
+                    if (d > 2 && d < Tune::S_AlphaMax && !Ev::isCheckmate(s) && Tune::S_AlphaDepth) d = std::max(1, d - Tune::S_AlphaDepth);      // the others are less likely to be better still
+                    alpha = s; raised++;
                 }
             }
             if (quiet) { if (triedQuiets < 64) quietsTried[triedQuiets++] = m; }
@@ -4204,7 +4219,7 @@ private:
             if (Tune::S_LowPly && ply < 4) s += strongState->low[ply][q.from * 64 + q.to] * Tune::S_LowPly / 16;
             if (type >= 2 && type <= 5)
             {
-                static const int worth[6] = { 0, 0, 40, 40, 70, 110 };
+                const int worth[6] = { 0, 0, Tune::S_ThreatMinor, Tune::S_ThreatMinor, Tune::S_ThreatRook, Tune::S_ThreatQueen };
                 const u64 t = here.lesser[type <= 3 ? 0 : type - 3];
                 s += (((t >> q.from) & 1) - ((t >> q.to) & 1)) * worth[type] * Tune::S_OrderThreat;
             }

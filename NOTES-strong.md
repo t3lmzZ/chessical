@@ -89,7 +89,9 @@ The numbers after 9,775 of 40,000 pairs of games against the ones before:
 | 0.6 s + 6 ms (as in the tuning) | 2000 | **+67 (+57 to +77)** | 13.0 / 12.4 |
 | 3 s + 30 ms | 600 | **+61 (+46 to +76)** | 18.4 / 17.1 |
 
-So what is tuned with very short games holds with longer ones. They are in the code now (`tools/numbers.py` writes them there). The run goes on with 15 more numbers (111 altogether).
+| 13,289 against 9,775 pairs, 0.6 s + 6 ms | 1200 | **+18 (+6 to +30)** | 13.7 / 13.7 |
+
+So what is tuned with very short games holds with longer ones. The numbers of the 9,775th pair are in the code now (`tools/numbers.py` writes them there). The run goes on with 57 more numbers (154 altogether): more of them cost nothing, because the noise of a pair of games is the same for each.
 
 New ideas, tested one by one against the values in the code (1200 games each):
 
@@ -171,7 +173,7 @@ With g++ 13 a profile-guided build makes strong mode about 4% slower, not faster
 
 ## Running
 
-- Since 22:44 UTC on 27 December: tuning of 111 numbers (SPSA, 60,000 pairs of games of 0.6 s + 6 ms, until about 10 UTC on 28 December) with the network `i2`. It continues the run that began at 19:43.
+- Since 19:43 UTC on 27 December: tuning (SPSA, 60,000 pairs of games of 0.6 s + 6 ms, until about 11 UTC on 28 December) with the network `i2`, now of 154 numbers.
 - Then: compare the tuned numbers with the present ones, also at 3 s + 30 ms; self-play games with 4000 nodes per move; the next network.
 - `build.ps1` now runs strong mode, too, while it collects the profile. Without that, a profile-guided build made strong mode slower. Not yet tried on Windows.
 
