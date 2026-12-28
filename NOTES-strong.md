@@ -237,7 +237,19 @@ For the search the attacks are for free: they are taken over from the evaluation
 
 **The errors on positions of games decide, not those on side branches.** A fourth group for double attacks of the next move (a knight on king and rook, a check that also attacks an undefended piece) brought the yardstick down to 0.01041, but almost only on the branches (0.01340 to 0.01273; games 0.00997 to 0.00993). In matches: 0 Elo (-5 to +6), 8595 games. A search sees such things by itself. On game positions `i3` has 0.01043, `j1` 0.01007, `j2` 0.00997; 0.001 there was worth about 95 Elo.
 
-With this design also: averaging further ahead (`follow=0.8`) +1 (-5 to +7), errors to the power of 1.5 instead of 2: -16 (-24 to -8).
+**Which positions to train on**, with this design (about 8,000 games each at 3000 nodes, against the same network trained the usual way):
+
+| Change | Elo | Error on games | on branches |
+|---|---|---|---|
+| no side branches at all | **-18 (-24 to -12)** | 0.01004 instead of 0.00996 | 0.01490 instead of 0.01340 |
+| side branches twice | +3 (-3 to +8) | 0.01005 | 0.01287 |
+| without what follows a refuted branch | 0 (-6 to +6) | 0.00996 | 0.01344 |
+| also positions whose best move is a capture | **-39 (-44 to -33)** | 0.01038 | 0.01303 |
+| averaging further ahead (`follow=0.8`) | +1 (-5 to +7) | | |
+| result of the game counts 5% instead of 15% | +3 (-3 to +8) | | |
+| errors to the power of 1.5 instead of 2 | -16 (-24 to -8) | | |
+
+All matches of today together: 0.001 less error on game positions is worth about 85 Elo, on branches about 5. The regression on 90 relations between pieces finds nothing more in game positions after `j2`: what is left are tactics, and what more games can teach.
 
 Tried on top of it and not used: which kind of piece hangs (0.01062), pins and pieces attacked twice (0.01060), mobility (0.01060), the number of attackers and the pawns at the king (0.01064), the number of pieces in every group (0.01066), and rows of neurons for the attacked pieces and weak squares themselves (0.01055, but about 8% more time).
 
@@ -249,8 +261,8 @@ Tried on top of it and not used: which kind of piece hangs (0.01062), pins and p
 ## Running
 
 - Since 05:49 UTC on 28 December: training games with the second set of numbers, 2500 nodes per move (4000 on average, since the iteration that reaches them is finished), 35% side branches; since 10:41 with `j2`.
-- About twice a day a new network from all games so far, also with 768 and 1024 neurons. When it is clearly better, the games go on with it.
-- From about 30 December: the numbers tuned again with the final network.
+- Since 12:48 half of the machine tunes 182 numbers with `j2` (`selfplay tune`, 3000 to 25,000 nodes per move, by nodes and time), the other half plays training games (1800 nodes).
+- About twice a day a new network from all games so far, also with 768 neurons. When it is clearly better, games and tuning go on with it.
 - `build.ps1` now runs strong mode, too, while it collects the profile. Without that, a profile-guided build made strong mode slower. Not yet tried on Windows.
 
 ## Ideas, in the order they will be tried
