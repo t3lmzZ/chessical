@@ -235,6 +235,10 @@ Adding these to the evaluation as numbers would help a little. Much more helps t
 
 For the search the attacks are for free: they are taken over from the evaluation.
 
+**The errors on positions of games decide, not those on side branches.** A fourth group for double attacks of the next move (a knight on king and rook, a check that also attacks an undefended piece) brought the yardstick down to 0.01041, but almost only on the branches (0.01340 to 0.01273; games 0.00997 to 0.00993). In matches: 0 Elo (-5 to +6), 8595 games. A search sees such things by itself. On game positions `i3` has 0.01043, `j1` 0.01007, `j2` 0.00997; 0.001 there was worth about 95 Elo.
+
+With this design also: averaging further ahead (`follow=0.8`) +1 (-5 to +7), errors to the power of 1.5 instead of 2: -16 (-24 to -8).
+
 Tried on top of it and not used: which kind of piece hangs (0.01062), pins and pieces attacked twice (0.01060), mobility (0.01060), the number of attackers and the pawns at the king (0.01064), the number of pieces in every group (0.01066), and rows of neurons for the attacked pieces and weak squares themselves (0.01055, but about 8% more time).
 
 ## Who does what
