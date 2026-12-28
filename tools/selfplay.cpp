@@ -4,6 +4,7 @@
 //
 //   selfplay <output file> <threads> <nodes per move> <seconds> <seed> [hash MB] [branches in %] [nodes per branch]
 //   selfplay tune <numbers> <iterations> <rate> <output file> <threads> <nodes per move> <seconds> <seed> [hash MB] [branches in %] [nodes per branch]
+//   selfplay match <numbers A> <numbers B> <output file> <threads> <nodes per move> <seconds> <seed> [hash MB]
 //   selfplay expand <games> <output file> <threads> <nodes per branch> <branches in %> <seed> [hash MB]
 //   selfplay deepen <games> <output file> <threads> <nodes per position> <positions in %> <seed> [hash MB]
 //
@@ -17,6 +18,8 @@
 // every opening twice with colors reversed. The file and the method are those of "arena spsa"; a run can be stopped and continued.
 // A search then ends by the time this thread has worked, not by its nodes (a node counts NODE_TIME): some numbers make nodes cheaper or
 // dearer, and what is tuned at equal nodes is no better on a clock.
+// 'match' (-DCHESSICAL_TUNE): two sets of numbers play each other in the same way, without branches; '-' for a set: the engine's own.
+// Ten minutes give about 18,000 games with 2000 nodes per move, enough to see 5 Elo.
 // 'expand' adds branches to games that were played before. Its output has the same games, without the scores of the game itself.
 // 'deepen' searches positions of the games that train holds back (one game of 64) and their branches again with more nodes: a
 // yardstick for networks. The other positions get no score.
@@ -284,7 +287,8 @@ static int playGame(Player& white, Player& black, const std::vector<Move>& openi
 #ifndef CHESSICAL_TUNE
 struct Tuner;
 #endif
-static void work(FILE* file, std::mutex& mu, int id, const Settings& o, Tuner* tuner)
+static i64 g_pairs[5];                                // by the points of the first player in two games, times two
+static void work(FILE* file, std::mutex& mu, int id, const Settings& o, Tuner* tuner, const Numbers* match)
 {
     const auto t0 = std::chrono::steady_clock::now();
     std::mt19937_64 rng(o.seed * 1000003 + (u64)id * 7919);
@@ -293,7 +297,16 @@ static void work(FILE* file, std::mutex& mu, int id, const Settings& o, Tuner* t
     use(g_numbers);
     while (std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() < o.seconds)
     {
-        if (!tuner) playGame(a, a, randomOpening(rng), false, o, rng, out);
+        if (match)
+        {
+            a.numbers = match[0]; b.numbers = match[1];
+            std::vector<Move> opening; int first;
+            do { opening = randomOpening(rng); first = id & 1 ? playGame(a, b, opening, false, o, rng, out) : playGame(b, a, opening, false, o, rng, out); } while (first < 0);
+            const int second = id & 1 ? playGame(b, a, opening, true, o, rng, out) : playGame(a, b, opening, true, o, rng, out);
+            std::lock_guard<std::mutex> lock(mu);
+            g_pairs[id & 1 ? first + 2 - second : second + 2 - first]++;
+        }
+        else if (!tuner) playGame(a, a, randomOpening(rng), false, o, rng, out);
 #ifdef CHESSICAL_TUNE
         else
         {
@@ -377,10 +390,12 @@ static void expand(const std::vector<u8>& bytes, const std::vector<size_t>& game
 int main(int argc, char** argv)
 {
     std::vector<std::string> a(argv + 1, argv + argc);
-    const std::string mode = !a.empty() && (a[0] == "tune" || a[0] == "expand" || a[0] == "deepen") ? a[0] : "";
+    const std::string mode = !a.empty() && (a[0] == "tune" || a[0] == "match" || a[0] == "expand" || a[0] == "deepen") ? a[0] : "";
     if (!mode.empty()) a.erase(a.begin());
     std::string tuneFile; double iterations = 0, rate = 0;
     if (mode == "tune" && a.size() > 3) { tuneFile = a[0]; iterations = std::stod(a[1]); rate = std::stod(a[2]); a.erase(a.begin(), a.begin() + 3); }
+    std::string sides[2];
+    if (mode == "match" && a.size() > 2) { sides[0] = a[0]; sides[1] = a[1]; a.erase(a.begin(), a.begin() + 2); }
     std::string games; const bool old = mode == "expand" || mode == "deepen";
     if (old && !a.empty()) { games = a[0]; a.erase(a.begin()); }
     //now: output file, threads, nodes, and then seconds, seed, hash, branches, nodes per branch or percent, seed, hash
@@ -388,6 +403,7 @@ int main(int argc, char** argv)
     {
         std::printf("selfplay <output file> <threads> <nodes per move> <seconds> <seed> [hash MB] [branches in %%] [nodes per branch]\n"
                     "selfplay tune <numbers> <iterations> <rate> <output file> <threads> <nodes per move> <seconds> <seed> [hash MB] [branches in %%] [nodes per branch]\n"
+                    "selfplay match <numbers A> <numbers B> <output file> <threads> <nodes per move> <seconds> <seed> [hash MB]\n"
                     "selfplay expand <games> <output file> <threads> <nodes per branch> <branches in %%> <seed> [hash MB]\n"
                     "selfplay deepen <games> <output file> <threads> <nodes per position> <positions in %%> <seed> [hash MB]\n");
         return 1;
@@ -400,7 +416,7 @@ int main(int argc, char** argv)
     if (const char* file = std::getenv("CHESSICAL_STRONG_NET")) network = network && Big::load(file);
 #endif
     if (!network) { std::printf("no matching network\n"); return 1; }
-    Tuner* tuning = nullptr;
+    Tuner* tuning = nullptr; Numbers playing[2];
 #ifdef CHESSICAL_TUNE
     if (const char* name = std::getenv("CHESSICAL_NUMBERS")) if (!readNumbers(name, nullptr, nullptr)) return 1;
     Tuner tuner;
@@ -410,7 +426,17 @@ int main(int argc, char** argv)
         tuner.file = tuneFile; tuner.iterations = (int)iterations; tuner.speed = rate; tuner.rng.seed(seed * 77 + (u64)tuner.k); tuning = &tuner;
         g_byTime = true;
     }
+    const Numbers own = g_numbers;
+    for (int i = 0; i < 2 && !sides[0].empty(); i++)
+    {
+        g_numbers = own; g_byTime = true;
+        if (sides[i] != "-" && !readNumbers(sides[i].c_str(), nullptr, nullptr)) return 1;
+        playing[i] = g_numbers;
+    }
+#else
+    sides[0].clear();
 #endif
+    if (mode == "match" && sides[0].empty()) { std::printf("match needs a build with -DCHESSICAL_TUNE\n"); return 1; }
     if (mode == "tune" && !tuning) { std::printf("tune needs a build with -DCHESSICAL_TUNE\n"); return 1; }
     Ev::init();
     TT::clearThreads = threads; TT::resize(a.size() > 5 ? std::stoi(a[5]) : 32 * threads);
@@ -419,7 +445,7 @@ int main(int argc, char** argv)
     std::mutex mu; std::vector<std::thread> pool;
     const auto t0 = std::chrono::steady_clock::now();
     std::vector<u8> bytes; std::vector<size_t> starts; std::atomic<size_t> next{ 0 };
-    const Settings o{ nodes, a.size() > 7 ? std::stoll(a[7]) : nodes, std::stod(a[3]), seed, a.size() > 6 ? std::stoi(a[6]) : 35 };
+    const Settings o{ nodes, a.size() > 7 ? std::stoll(a[7]) : nodes, std::stod(a[3]), seed, a.size() > 6 ? std::stoi(a[6]) : sides[0].empty() ? 35 : 0 };
     if (old)
     {
         FILE* f = std::fopen(games.c_str(), "rb");
@@ -431,9 +457,20 @@ int main(int argc, char** argv)
         for (size_t at = 0; at + 8 <= bytes.size();) { const size_t size = 8 + 4 * u16(at) + 6 * u16(at + 4); if (at + size > bytes.size()) break; starts.push_back(at); at += size; }
         for (int t = 0; t < threads; t++) pool.emplace_back([&, t] { expand(bytes, starts, next, file, mu, t, seed, std::stoi(a[3]), nodes, mode == "deepen"); });
     }
-    else for (int t = 0; t < threads; t++) pool.emplace_back([&, t] { work(file, mu, t, o, tuning); });
+    else for (int t = 0; t < threads; t++) pool.emplace_back([&, t] { work(file, mu, t, o, tuning, sides[0].empty() ? nullptr : playing); });
     for (auto& t : pool) t.join();
     std::fclose(file);
+    if (!sides[0].empty())
+    {
+        double pairs = 0, mean = 0, var = 0;
+        for (int i = 0; i < 5; i++) { pairs += (double)g_pairs[i]; mean += (double)g_pairs[i] * i / 4; }
+        mean /= std::max(1.0, pairs);
+        for (int i = 0; i < 5; i++) var += (double)g_pairs[i] * (i / 4.0 - mean) * (i / 4.0 - mean);
+        const double se = std::sqrt(var) / std::max(1.0, pairs);
+        auto elo = [](double x) { x = std::clamp(x, 1e-4, 1 - 1e-4); return -400 * std::log10(1 / x - 1); };
+        std::printf("Elo %+.1f [%+.1f, %+.1f]  %.1f%%  pairs %lld %lld %lld %lld %lld  ", elo(mean), elo(mean - 1.96 * se), elo(mean + 1.96 * se), 100 * mean,
+                    (long long)g_pairs[0], (long long)g_pairs[1], (long long)g_pairs[2], (long long)g_pairs[3], (long long)g_pairs[4]);
+    }
 #ifdef CHESSICAL_TUNE
     if (tuning) { tuner.save(); std::printf("iteration %d, ", tuner.k); }
 #endif

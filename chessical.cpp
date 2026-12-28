@@ -914,7 +914,10 @@ namespace Big
 #ifndef CHESSICAL_BIG
 #define CHESSICAL_BIG 512
 #endif
-    constexpr int Hidden = CHESSICAL_BIG, Areas = 4, Sets = 8;
+#ifndef CHESSICAL_BIG_AREAS
+#define CHESSICAL_BIG_AREAS 4
+#endif
+    constexpr int Hidden = CHESSICAL_BIG, Areas = CHESSICAL_BIG_AREAS, Sets = 8;
     alignas(64) static int16_t Features[Areas][12 * 64][Hidden];     // [area of the own king][own or other side's piece, square][neuron]
     alignas(64) static int16_t Bias[Hidden], Output[Sets][2][Hidden];  // Output: [set][side to move, other side]
     static int OutputBias[Sets], Multiplier = 0, Shift = 0;           // centipawns = sum * Multiplier >> Shift, sum of (neuron * neuron >> 3) * output weight

@@ -8,6 +8,7 @@
 //
 //   branch    0: only positions of the games; 2: not those a refuted branch leads to (see selfplay.cpp)
 //   hold=64   one of so many games is held back to check. 1: all of them - nothing is trained, only the errors of the present evaluation shown
+//   dump=<file>  writes kind, score, result and present evaluation of every position held back, 16 bits each
 //   convert=<x.flt> out=<name>   only writes the network for the engine (<name>.cbn) once more, from the numbers as trained
 //   checkfiles=n   only the games of the first n files are used to check (those held back from the other files are left out)
 //   out       writes <name>.flt (the numbers as trained, to go on from) and <name>.cbn (for the engine)
@@ -39,7 +40,7 @@ using namespace arch_x86_64_v3_pext;
 #define COLS 128
 #endif
 constexpr int H = Big::Hidden, A = Big::Areas, O = Big::Sets, T = H / COLS, LANES = 16, SUB = 512;
-static_assert(H % COLS == 0 && COLS % LANES == 0);
+static_assert(H % COLS == 0 && COLS % LANES == 0 && (A == 1 || A == 4 || A == 6 || A == 8));
 typedef float Vf __attribute__((vector_size(64)));
 #define TRAIN_INLINE static inline __attribute__((always_inline))
 
@@ -49,7 +50,13 @@ static_assert(sizeof(Position) == 32);
 static u8 g_area[64];
 static void initAreas()
 {
-    for (int sq = 0; sq < 64; sq++) { int f = sq & 7, r = sq >> 3; if (f > 3) f = 7 - f; g_area[sq] = r == 0 ? (f < 2 ? 0 : 1) : r == 1 ? 2 : 3; }
+    for (int sq = 0; sq < 64; sq++)
+    {
+        int f = sq & 7, r = sq >> 3; if (f > 3) f = 7 - f;
+        g_area[sq] = (u8)(A == 1 ? 0 : A == 4 ? (r == 0 ? (f < 2 ? 0 : 1) : r == 1 ? 2 : 3)
+                        : A == 6 ? (r == 0 ? std::max(0, f - 1) : std::min(r + 2, 5))
+                                 : (r == 0 ? std::max(0, f - 1) : r == 1 ? (f < 2 ? 3 : 4) : std::min(r + 3, 7)));       // 8 areas
+    }
 }
 static Position positionOf(const Board& b, int score, int result)       // result: 0 .. 2 for white
 {
@@ -112,7 +119,8 @@ static void readGames(const Options& o, std::vector<Position>& train, std::vecto
     auto u16 = [&](size_t i) { return (int)bytes[i] | (int)bytes[i + 1] << 8; };
     while (at + 8 <= bytes.size()) { const size_t size = 8 + 4 * (size_t)u16(at) + 6 * (size_t)u16(at + 4); if (at + size > bytes.size()) break; games.push_back(at); at += size; }
     const int teacher = (int)o.num("teacher", 0), games_ = (int)o.num("games", 0), useBranches = (int)o.num("branch", 1); const u64 seed = (u64)o.num("seed", 1);
-    const int threads = (int)std::max(1u, std::thread::hardware_concurrency());
+    FILE* const dump = o.str("dump").empty() ? nullptr : std::fopen(o.str("dump").c_str(), "wb");       // one thread then, for the order
+    const int threads = dump ? 1 : (int)std::max(1u, std::thread::hardware_concurrency());
     std::vector<std::vector<Position>> held(threads); std::atomic<size_t> next{ 0 }; std::atomic<i64> bad{ 0 };
     std::vector<size_t> place(games.size() / 64 + 2, 0);          // where the positions of every 64 games start
     const double givenK = o.num("k", 0) > 0 ? o.num("k", 0) : 163, givenLambda = o.num("lambda", 0.75);
@@ -136,7 +144,9 @@ static void readGames(const Options& o, std::vector<Position>& train, std::vecto
                     held[t].push_back(positionOf(x, score, result));
                     if (teacher > 0 && !games_) return;
                     const bool white = x.SideToMove == WHITE;
-                    const double p = 1 / (1 + std::exp(-staticEval(x) / givenK)), y = 1 / (1 + std::exp(-score / givenK));
+                    const int now = staticEval(x);
+                    if (dump) { const int16_t line[4] = { (int16_t)kind, (int16_t)score, (int16_t)(result > 2 ? 3 : white ? result : 2 - result), (int16_t)now }; std::fwrite(line, 2, 4, dump); }
+                    const double p = 1 / (1 + std::exp(-now / givenK)), y = 1 / (1 + std::exp(-score / givenK));
                     const double e = p - (result > 2 ? y : givenLambda * y + (1 - givenLambda) * (white ? result : 2 - result) * 0.5);
                     present[t].sum[kind] += e * e; present[t].n[kind]++;
                 };
@@ -200,6 +210,7 @@ static void readGames(const Options& o, std::vector<Position>& train, std::vecto
         for (auto& t : pool) t.join();
         if (pass == 0) { std::partial_sum(place.begin(), place.end(), place.begin()); train.resize(place.back()); }
     }
+    if (dump) std::fclose(dump);
     const size_t most = (size_t)o.num("max", 1e12);
     for (auto& p : held) check.insert(check.end(), p.begin(), p.end());
     if (train.size() > most) { std::mt19937_64 rng(seed); std::shuffle(train.begin(), train.end(), rng); train.resize(most); }
@@ -372,12 +383,38 @@ static bool saveFloat(const std::string& path)
     std::fwrite(g_outBias, 4, O, f);
     return std::fclose(f) == 0;
 }
+//reads such a file. It may have fewer neurons (the others keep the random numbers they start with, with small output weights) or other
+//king areas (each takes the rows of the old area most of its squares were in)
 static bool loadFloat(const std::string& path)
 {
     FILE* f = std::fopen(path.c_str(), "rb"); if (!f) return false;
-    int head[4]; bool ok = std::fread(head, 4, 4, f) == 4 && head[0] == 0x31544C46 && head[1] == H && head[2] == A && head[3] == O;
-    auto columns = [&](auto get, int rows) { for (int r = 0; r < rows && ok; r++) for (int t = 0; t < T; t++) ok = ok && std::fread(get(*g_slice[t]) + (size_t)r * COLS, 4, COLS, f) == COLS; };
-    columns([](Slice& s) { return s.shared[0]; }, 768); columns([](Slice& s) { return s.own[0][0]; }, A * 768); columns([](Slice& s) { return s.bias; }, 1); columns([](Slice& s) { return s.out[0][0]; }, O * 2);
+    int head[4]; bool ok = std::fread(head, 4, 4, f) == 4 && head[0] == 0x31544C46 && head[1] % COLS == 0 && head[1] <= H && (head[2] == A || head[2] == 1 || head[2] == 4) && head[3] == O;
+    if (!ok) { std::fclose(f); return false; }
+    const int h = head[1], areas = head[2];
+    std::vector<float> row((size_t)h);
+    auto put = [&](float* (*at)(Slice&, int), int r) { for (int t = 0; t < h / COLS; t++) std::copy(row.begin() + t * COLS, row.begin() + (t + 1) * COLS, at(*g_slice[t], r)); };
+    auto read = [&](float* (*at)(Slice&, int), int rows) { for (int r = 0; r < rows && ok; r++) { ok = std::fread(row.data(), 4, (size_t)h, f) == (size_t)h; put(at, r); } };
+    read([](Slice& s, int r) { return s.shared[r]; }, 768);
+    if (areas == A) read([](Slice& s, int r) { return s.own[0][r]; }, A * 768);
+    else
+    {
+        static int oldArea; int from[A];
+        for (int a = 0; a < A; a++)
+        {
+            int votes[4] = {};
+            for (int sq = 0; sq < 64; sq++) if (g_area[sq] == a) { int file = sq & 7, r = sq >> 3; if (file > 3) file = 7 - file; votes[areas == 1 ? 0 : r == 0 ? (file < 2 ? 0 : 1) : r == 1 ? 2 : 3]++; }
+            from[a] = (int)(std::max_element(votes, votes + 4) - votes);
+        }
+        for (int old = 0; old < areas; old++)
+            for (int r = 0; r < 768 && ok; r++)
+            {
+                ok = std::fread(row.data(), 4, (size_t)h, f) == (size_t)h;
+                for (oldArea = 0; oldArea < A; oldArea++) if (from[oldArea] == old) put([](Slice& s, int x) { return s.own[oldArea][x]; }, r);
+            }
+    }
+    read([](Slice& s, int) { return s.bias; }, 1);
+    for (int t = h / COLS; t < T; t++) for (int r = 0; r < O * 2; r++) for (int i = 0; i < COLS; i++) g_slice[t]->out[r >> 1][r & 1][i] *= 0.1f;
+    read([](Slice& s, int r) { return s.out[r >> 1][r & 1]; }, O * 2);
     ok = ok && std::fread(g_outBias, 4, O, f) == O;
     std::fclose(f);
     return ok;
