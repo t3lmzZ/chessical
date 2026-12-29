@@ -6,7 +6,8 @@ The selective search (UCI option `Search` = `Strong`), its measurements and what
 
 - `Exact` is still the default and unchanged: same `bench` node counts as the network branch, `verify 5 3 0` with 0 mismatches.
 - The self-checking build (`-DCHESSICAL_CHECK`) covers strong mode: evaluations, hash keys, legality, check flags and evasions without a difference on 8 positions.
-- **The embedded network is `m6` now**, with 8 king areas: an average of five networks from 100 million positions. Another average of the same family (`b3`, hardly different on every yardstick) was **+37 Elo (+32 to +43) against `m5`**, 8566 games at equal nodes.
+- **The embedded network is `m7` now**: `m6` after three lessons from four independent families (see "What limits the network now"), averaged. The average of the first two was +5 Elo (-1 to +11) against `m6`, 7522 games at equal nodes; with the third one it is a little better on every yardstick.
+- `m6`, with 8 king areas: an average of five networks from 100 million positions. Another average of the same family (`b3`, hardly different on every yardstick) was **+37 Elo (+32 to +43) against `m5`**, 8566 games at equal nodes.
 - **With clocks (3 s + 30 ms) the engine of 29 December, 08:00 is +46 Elo (+29 to +64) against that of 28 December, 21:00**, 400 games: networks `m1` to `m6` and 3% more speed.
 - `m5` was +21 (+15 to +27) against `m2`, from two hours of training games of a new kind (see "What counts is telling neighbours apart"), and `m2` +2 (-4 to +8) against `m1`.
 - Strong mode has its own network (`m1` on 28 December): 512 neurons with 4 king areas as before, but output weights that depend on **who attacks whom** (see there). **+35 Elo (+29 to +41) at equal nodes** (`j1`, 7820 games) against `i3`. It costs 10 to 12% time; with clocks (1 s + 10 ms) `j2` is +17 (+3 to +31), 800 games.
@@ -167,6 +168,8 @@ With all pieces on the board it is off half as much as later. All margins of the
 | **also null move, ProbCut, singular extensions** | 8337 | **+12 (+6 to +18)** |
 | ... against that: also the window at the root, double extensions, the depth after a reduction | 8154 | +6 (0 to +12), used |
 | ... 125% to 35% instead of 115% to 50% | 7960 | -3 (-9 to +3) |
+
+(`even=1`, positions weighted by the number of pieces, was +6 (0 to +13) in a match of 6247 games on 28 December, `k1` against `q4`. Reverse futility pruning to depth 9 with 45% of the margin per ply: -4 (-10 to +2), 6330 games.)
 
 Reductions that depend on the number of pieces (half a ply more with 32 pieces and less with 8, against the opposite): +3 (-3 to +8), 8894 games. Not used, but it can be tuned (`LmrPieces`).
 
@@ -413,6 +416,8 @@ So more neurons can't help now, more games or independent opinions can.
 | six, among them two relatives of `m6` | 9.317 | 10.715 | 10.478 |
 
 Even `n09`, by far the worst alone (10.588), makes the others better. One network that learned from these four on 145 million positions nobody had searched (`teacher=2 ensemble=...`, 3 epochs, 13 minutes, starting from `m6`) has 6.396 among neighbours instead of 6.623, 9.475, 10.912 and 10.773. It still differs from its teachers by 0.00035, and that number was still falling at the end: here training for longer helps, since nothing can be learned by heart.
+
+**Lessons from real searches** (`tree=200 teacher=16 every=8`): the positions are not those after random moves but ones that a search with 200 nodes has judged itself, exactly what the network is asked in a game. A little better than random moves: neighbours 6.345 instead of 6.396, search 10.740 instead of 10.773, the rest the same. The scores of the games on top of the lesson (`games=1`) bring nothing (6.393, 9.540, 10.966): the teachers know them already.
 
 Ten positions out of the same search tree, compared with each other (`-DCHESSICAL_SAMPLES=10`, `CHESSICAL_TREE=100`), make no better yardstick.
 

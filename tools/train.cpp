@@ -38,6 +38,8 @@
 //   out       writes <name>.flt (the numbers as trained, to go on from) and <name>.cbn (for the engine)
 //   teacher   instead of the scores of the games: imitate the present evaluation on positions after 0 to 3 random moves. Such
 //             positions cost next to nothing, and a network that starts from there needs far fewer games
+//   tree=0    with teacher: 300: the positions to imitate are not those after random moves, but ones that a search with 300 nodes from the game
+//             position has judged itself: exactly what the network is asked in a game. every=2: only from every second game position
 //   blend=0   the evaluation to imitate: this share of the small network's (that of the exact search), the rest from the network named in
 //             CHESSICAL_STRONG_NET. Two networks that learned from different games know more together than each of them
 //   games=1   with teacher: the scores of the games, too. The imitation then keeps the network from learning few games by heart
@@ -55,6 +57,8 @@
 #define main chessical_main
 #define CHESSICAL_LEVEL 1
 #define CHESSICAL_TUNE_PER_THREAD      // (the network in use can be changed)
+#define CHESSICAL_SAMPLE               // (positions a search has judged, see tree)
+#define CHESSICAL_SAMPLES 16
 #include "../chessical.cpp"
 #undef main
 #include <map>
@@ -65,7 +69,11 @@ using namespace arch_x86_64_v3_pext;
 #ifndef COLS
 #define COLS 128
 #endif
-constexpr int H = Big::Hidden, A = Big::Areas, O = Big::Rows, G = Big::Groups, T = H / COLS, LANES = 16, SUB = 512;
+constexpr int H = Big::Hidden, A = Big::Areas, O = Big::Rows, G = Big::Groups, T = H / COLS, LANES = 16;
+#ifndef TRAIN_SUB
+#define TRAIN_SUB 2048
+#endif
+constexpr int SUB = TRAIN_SUB;                        // positions worked on at once
 static_assert(H % COLS == 0 && COLS % LANES == 0 && (A == 1 || A == 4 || A == 6 || A == 8));
 typedef float Vf __attribute__((vector_size(64)));
 #define TRAIN_INLINE static inline __attribute__((always_inline))
@@ -138,6 +146,26 @@ static int ensembleEval(Board& b)
     return sum / (int)g_ensemble.size();
 }
 
+// 'count' positions that a search of this many nodes judges, each with the opinion of the ensemble or of the present network
+template <class F> static void fromTree(const Board& b, i64 nodes, int count, int thread, F&& put)
+{
+    static thread_local std::unique_ptr<Searcher> searcher; static thread_local HistorySet none;
+    if (!searcher) { searcher = std::make_unique<Searcher>(); u64 k = 2 * (u64)thread * CHESSICAL_SAMPLES + 1; for (auto& one : searcher->sample) { one.random *= k; k += 2; } }
+    none.clear(); none.add(b.ZobristHash);
+    searcher->reset(b, none, false, nodes * 6); searcher->makeSelective(0);
+    for (auto& one : searcher->sample) { one.judged = 0; one.ply = 0; }
+    do searcher->searchDeeper(); while (searcher->complete() && searcher->depth < 30 && searcher->nodes < nodes);
+    int done = 0; const auto opinion = [](Board& x) { return std::clamp(g_ensemble.empty() ? staticEval(x) : ensembleEval(x), -4000, 4000); };
+    for (const auto& one : searcher->sample)
+    {
+        if (one.ply == 0 || done == count) continue;
+        Board x = b, y;
+        for (int i = 0; i < one.ply; i++) { y.play(x, one.path[i]); x = y; }
+        if (!x.isChecked(x.SideToMove)) { put(x, opinion(x), 3, 0); done++; }
+    }
+    for (; done < count; done++) { Board x = b; put(x, opinion(x), 3, 0); }              // (hardly ever: nothing else to be had)
+}
+
 // reads the games and turns them into positions, all threads at once. Twice: the first time they are only counted, so that the memory
 // for hundreds of millions of positions is needed once
 static void readGames(const Options& o, std::vector<Position>& train, std::vector<Position>& check)
@@ -169,7 +197,9 @@ static void readGames(const Options& o, std::vector<Position>& train, std::vecto
     const double givenK = o.num("k", 0) > 0 ? o.num("k", 0) : 163, givenLambda = o.num("lambda", 0.75);
     struct Errors { double sum[3] = {}; i64 n[3] = {}; };                                    // positions of games, after a branch, further on in it
     std::vector<Errors> present(threads);                         // the errors of the engine's present evaluation on the games held back
-    const u64 oneOf = (u64)std::max(1.0, o.num("hold", 64)); const double follow = o.num("follow", 0), share = o.num("share", 1), together = o.num("together", 1); const bool resolve = o.num("resolve", 0) > 0; const int farthest = (int)o.num("most", 5000);
+    const u64 oneOf = (u64)std::max(1.0, o.num("hold", 64)); const double follow = o.num("follow", 0), share = o.num("share", 1), together = o.num("together", 1); const bool resolve = o.num("resolve", 0) > 0;
+    const i64 tree = (i64)o.num("tree", 0); const size_t every = (size_t)std::max(1.0, o.num("every", 1));
+    if (tree > 0) { if (teacher > CHESSICAL_SAMPLES) { std::printf("tree: teacher=%d at most\n", CHESSICAL_SAMPLES); std::exit(1); } TT::clearThreads = threads; TT::resize(256); } const int farthest = (int)o.num("most", 5000);
     const double mix = o.num("mix", 0), extra = o.num("extra", 0); const int noisy = (int)o.num("noisy", 0), branchTimes = (int)o.num("branchtimes", 1), furtherTimes = (int)o.num("furthertimes", 1);
     { std::stringstream list(o.str("ensemble")); std::string net; while (std::getline(list, net, ',')) { g_ensemble.push_back(std::make_unique<Big::Weights>()); if (!Big::load(net.c_str(), *g_ensemble.back())) { std::printf("can't use %s\n", net.c_str()); std::exit(1); } } }
     if ((mix > 0 || extra > 0) && g_ensemble.empty()) { std::printf("mix and extra need an ensemble\n"); std::exit(1); }
@@ -227,7 +257,15 @@ static void readGames(const Options& o, std::vector<Position>& train, std::vecto
                     const Move m = TT::fromMove16(b, (u32)u16(p + 8 + 4 * i));
                     if (m.isNull()) { bad += write; break; }
                     const int score = (int16_t)u16(p + 10 + 4 * i);
-                    if (teacher > 0 && !(games_ && hold))         // (the check is always on the games then)
+                    if (teacher > 0 && !(games_ && hold) && tree > 0)
+                    {
+                        if (((size_t)i + g) % every == 0)
+                        {
+                            if (!write) at += teacher;            // (always so many: what a search does depends on the other threads)
+                            else fromTree(b, tree, teacher, t, put);
+                        }
+                    }
+                    else if (teacher > 0 && !(games_ && hold))    // (the check is always on the games then)
                     {
                         for (int k = 0; k < teacher; k++)
                         {
@@ -352,7 +390,8 @@ struct Barrier
 static Barrier g_barrier;
 static float g_weight[33]; static double g_errorBy[T][33], g_countBy[T][33];             // by the number of pieces
 
-static inline void expand(const Position& p, int i, float lambda, float k)
+static float g_chance[65536];            // of every score
+static inline void expand(const Position& p, int i, float lambda)
 {
     const int turnOwn = (p.own & 4) ? 7 : 0, turnOther = 56 ^ ((p.other & 4) ? 7 : 0);
     uint16_t* const own = g_rows[2 * i], * const other = g_rows[2 * i + 1];
@@ -366,9 +405,20 @@ static inline void expand(const Position& p, int i, float lambda, float k)
     g_count[2 * i] = g_count[2 * i + 1] = (u8)n;
     g_king[2 * i] = g_area[p.own ^ turnOwn]; g_king[2 * i + 1] = g_area[p.other ^ turnOther];
     for (int q = 0; q < G; q++) g_set[i][q] = (uint16_t)(Big::GroupAt[q] + p.rows[q]);
-    const float s = 1 / (1 + std::exp(-p.score / k));
+    const float s = g_chance[(uint16_t)p.score];
     g_target[i] = (p.result & 3) == 3 ? s : lambda * s + (1 - lambda) * p.result * 0.5f;
     g_goesOn[i] = (p.result >> 2) & 1; g_side[i] = p.result & 8 ? -1.0f : 1.0f;
+}
+
+// the sides of all positions (position * 2 + side) by the area of their king, and for every row of that area those that have this piece on this square
+static std::vector<uint16_t> g_sides[A], g_users[A]; static u32 g_first[A][769];
+static void sortSides(int a, int n)
+{
+    auto& list = g_sides[a]; list.clear(); u32* const first = g_first[a]; std::memset(first, 0, sizeof g_first[a]);
+    for (int e = 0; e < 2 * n; e++) if (g_king[e] == a) { list.push_back((uint16_t)e); for (int c = 0; c < g_count[e]; c++) first[g_rows[e][c] + 1]++; }
+    for (int r = 0; r < 768; r++) first[r + 1] += first[r];
+    u32 at[768]; std::memcpy(at, first, sizeof at); g_users[a].resize(first[768]);
+    for (const int e : list) for (int c = 0; c < g_count[e]; c++) g_users[a][at[g_rows[e][c]]++] = (uint16_t)e;
 }
 
 // ---- the hot part, for the CPU's widest vectors
@@ -387,10 +437,10 @@ static void forward(Slice& s, int n)
 {
     constexpr int R = COLS / LANES;
     std::memset(s.part, 0, sizeof s.part);
+    (void)n;
     for (int a = 0; a < A; a++)
-        for (int e = 0; e < 2 * n; e++)
+        for (const int e : g_sides[a])
         {
-            if (g_king[e] != a) continue;
             Vf v[R];
             for (int j = 0; j < R; j++) v[j] = load(s.bias + j * LANES);
             const float* const rows = s.rows[a][0];
@@ -413,10 +463,11 @@ static void forward(Slice& s, int n)
 static void backward(Slice& s, int n)
 {
     constexpr int R = COLS / LANES;
+    (void)n;
     for (int a = 0; a < A; a++)
-        for (int e = 0; e < 2 * n; e++)
+    {
+        for (const int e : g_sides[a])
         {
-            if (g_king[e] != a) continue;
             const Vf error = all(g_error[e >> 1]), zero{}, one = all(1);
             alignas(64) float w[COLS]; std::memcpy(w, s.out[g_set[e >> 1][0]][e & 1], sizeof w);
             for (int q = 1; q < G; q++) { const float* const r = s.out[g_set[e >> 1][q]][e & 1]; for (int j = 0; j < R; j++) store(w + j * LANES, load(w + j * LANES) + load(r + j * LANES)); }
@@ -430,10 +481,19 @@ static void backward(Slice& s, int n)
                 const Vf d = error * load(w + j * LANES) * (x + x);
                 g[j] = (v > zero) & (v < one) ? d : zero;
                 store(s.biasG + j * LANES, load(s.biasG + j * LANES) + g[j]);
+                store(s.neurons[e] + j * LANES, g[j]);           // (the neurons aren't needed any more)
             }
-            float* const rows = s.grad[a][0];
-            for (int c = 0; c < g_count[e]; c++) { float* const r = rows + (size_t)g_rows[e][c] * COLS; for (int j = 0; j < R; j++) store(r + j * LANES, load(r + j * LANES) + g[j]); }
         }
+        //row by row, so that each is read and written only once
+        for (int r = 0; r < 768; r++)
+        {
+            const u32 from = g_first[a][r], to = g_first[a][r + 1]; if (from == to) continue;
+            float* const row = s.grad[a][r]; Vf v[R];
+            for (int j = 0; j < R; j++) v[j] = load(row + j * LANES);
+            for (u32 k = from; k < to; k++) { const float* const g = s.neurons[g_users[a][k]]; for (int j = 0; j < R; j++) v[j] += load(g + j * LANES); }
+            for (int j = 0; j < R; j++) store(row + j * LANES, v[j]);
+        }
+    }
 }
 
 TRAIN_INLINE Vf inverseRoot(Vf v)
@@ -594,7 +654,8 @@ int main(int argc, char** argv)
 
     const int batch = std::max(1, (int)o.num("batch", 16384) / SUB) * SUB, subs = batch / SUB;
     const double epochs = o.num("epochs", 10), lr = o.num("lr", 0.001), lrend = o.num("lrend", 0.01), decay = o.num("decay", 0.01), power = o.num("power", 2);
-    const float lambda = (float)o.num("lambda", 0.75), kf = (float)k;
+    const float lambda = (float)o.num("lambda", 0.75);
+    for (int i = 0; i < 65536; i++) g_chance[i] = (float)(1 / (1 + std::exp(-(int16_t)i / k)));
     g_ownAreas = (float)o.num("areas", 1);
     const float apart = (float)o.num("apart", 1), common = (float)o.num("common", 1);
     const i64 batches = std::max<i64>(1, (i64)(epochs * train.size() / batch)), B = std::clamp<i64>((i64)o.num("block", apart != 1 || common != 1 ? 16 : 1), 1, 64), n = (i64)train.size() / B * B, blocks = n / B;
@@ -633,7 +694,8 @@ int main(int argc, char** argv)
     {
         for (i64 c = 0; c < checks; c++)
         {
-            for (int i = SUB * t / T; i < SUB * (t + 1) / T; i++) expand(check[(size_t)(c * SUB + i)], i, lambda, kf);
+            for (int i = SUB * t / T; i < SUB * (t + 1) / T; i++) expand(check[(size_t)(c * SUB + i)], i, lambda);
+            g_barrier.wait(); for (int a = t; a < A; a += T) sortSides(a, SUB);
             g_barrier.wait(); forward(s, SUB);
             g_barrier.wait(); errors(t, SUB, false);
             g_barrier.wait();
@@ -665,7 +727,8 @@ int main(int argc, char** argv)
             {
                 const auto [a, off] = orders[epoch];
                 auto at = [&](i64 i) { return (size_t)(((unsigned __int128)(u64)(i / B) * (u64)a + (u64)off) % (u64)blocks * (u64)B + (u64)(i % B)); };
-                for (int i = SUB * t / T; i < SUB * (t + 1) / T; i++) { __builtin_prefetch(&train[at(k0 + i + 24)]); expand(train[at((k0 + i) % n)], i, lambda, kf); }
+                for (int i = SUB * t / T; i < SUB * (t + 1) / T; i++) { __builtin_prefetch(&train[at(k0 + i + 24)]); expand(train[at((k0 + i) % n)], i, lambda); }
+                g_barrier.wait(); for (int a = t; a < A; a += T) sortSides(a, SUB);
                 g_barrier.wait(); forward(s, SUB);
                 g_barrier.wait(); errors(t, SUB, true);
                 g_barrier.wait(); backward(s, SUB);
