@@ -353,6 +353,23 @@ The index 56 x neighbours + 21 x new games promised +16 for `m5` against `m2`, t
 
 Without a network's opinion the spread among neighbours is 10.96, so the networks explain only a third of it. The scores themselves: 900 nodes are off by 2.33, 1800 by 1.70, 5000 by 1.06 (against 20,000). That is little beside the network's 7, so from 01:48 on 29 December the alternatives are searched with 900 nodes, at 45% of the positions. The same machine time teaches as much either way (a network from each, trained on from `m4`: neighbours 6.957 and 6.980, index +8.4 and +8.5).
 
+**Weigh what counts** (`train apart=4 even=1`, 29 December). After four hours of games with alternatives (156,000 games, 44 million usable alternatives and positions of them), all networks trained on from `m5`, one by one (difference of the index to `m5` in the last column):
+
+| Trained with | Neighbours | First yardstick | New games | Search | Index |
+|---|---|---|---|---|---|
+| `m5` | 6.964 | 9.670 | 11.422 | 11.823 | 0 |
+| 4 king areas, rate 0.00025, 2.5 epochs | 6.822 | 9.894 | 11.051 | 11.362 | +16 |
+| ... rate 0.0005, 4 epochs | 6.821 | 9.992 | 11.014 | 11.313 | +17 |
+| ... rate 0.001, 6 epochs | 6.876 | 10.214 | 11.232 | 11.374 | +9 |
+| ... without `together` | 6.882 | 10.269 | 11.166 | 11.202 | +10 |
+| **8 king areas** | 6.758 | 9.965 | 11.016 | 11.211 | +20 |
+| ... **positions count by the number of pieces** (`even=1`) | 6.706 | 9.945 | 10.971 | 11.163 | +24 |
+| ... **differences between neighbours count four times** (`apart=4`) | 6.559 | 10.263 | 11.317 | 11.085 | +25 |
+| ... both, all games since the first engine (100 million positions) | **6.479** | **9.719** | 11.126 | 10.985 | **+33** |
+| ... differences ten times, only the new games | 6.404 | 10.489 | 11.672 | 11.264 | +26 |
+
+`apart`: the error of a group of neighbours has two parts, what all of them have in common and the differences. Both counted the same so far, but the search lives on the differences. The trainer now keeps the positions after different moves of the same one together and gives each part its own weight. Averaged with the start and with each other, these networks reach +35.
+
 **Openings.** All games here start with 7 to 10 random moves, real ones don't. Does the network know ordinary openings less well? 558 games from sensible openings (`CHESSICAL_SANE=100`) against 699 from random ones, share of the spread among neighbours that `m5` explains:
 
 | Pieces | 31-32 | 27-30 | 21-26 | 13-20 | 2-12 |

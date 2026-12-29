@@ -24,6 +24,12 @@
 //   most=5000 positions with a score farther from 0 than this are left out
 //   together=1   for positions after different moves of the same one (see CHESSICAL_SIBLINGS in selfplay.cpp): how much of what the present network
 //             (CHESSICAL_STRONG_NET) misjudges in all of them alike the scores keep. 0: they only teach to tell these positions apart
+//   apart=1, common=1   positions after different moves of the same one again: how much the differences between their errors count, and how much
+//             the error they have in common. apart=3: what the search needs most, to tell such positions apart, counts three times
+//   resolve=0   1: a move after which the best answer is a capture belongs to its group, too: with the first quiet position on the best line after
+//             it, whose evaluation is what the search finds for that move. Without this, half of the alternatives aren't compared with the others
+//   block=1   so many positions that follow one another in the files stay together when they are mixed (16 with apart or common, so that
+//             most of these groups are whole)
 //   checkfiles=n   only the games of the first n files are used to check (those held back from the other files are left out)
 //   even=0    1: positions count the less, the farther the network is off with that number of pieces (its error on the positions to check, before
 //             the training). With 20 pieces it is four times that of the opening, and without this the opening hardly counts. 0.5: half of the way
@@ -65,7 +71,7 @@ typedef float Vf __attribute__((vector_size(64)));
 #define TRAIN_INLINE static inline __attribute__((always_inline))
 
 // ---- positions
-struct Position { u64 occupied; u8 pieces[16]; int16_t score; u8 result, own, other, rows[G]; };   // seen by the side to move; result 3: unknown
+struct Position { u64 occupied; u8 pieces[16]; int16_t score; u8 result, own, other, rows[G]; };   // seen by the side to move; result 3: unknown, + 4: the next one comes from the same position, + 8: with the other side to move than after one move
 static_assert(sizeof(Position) == 32);
 static u8 g_area[64];
 static void initAreas()
@@ -163,7 +169,7 @@ static void readGames(const Options& o, std::vector<Position>& train, std::vecto
     const double givenK = o.num("k", 0) > 0 ? o.num("k", 0) : 163, givenLambda = o.num("lambda", 0.75);
     struct Errors { double sum[3] = {}; i64 n[3] = {}; };                                    // positions of games, after a branch, further on in it
     std::vector<Errors> present(threads);                         // the errors of the engine's present evaluation on the games held back
-    const u64 oneOf = (u64)std::max(1.0, o.num("hold", 64)); const double follow = o.num("follow", 0), share = o.num("share", 1), together = o.num("together", 1); const int farthest = (int)o.num("most", 5000);
+    const u64 oneOf = (u64)std::max(1.0, o.num("hold", 64)); const double follow = o.num("follow", 0), share = o.num("share", 1), together = o.num("together", 1); const bool resolve = o.num("resolve", 0) > 0; const int farthest = (int)o.num("most", 5000);
     const double mix = o.num("mix", 0), extra = o.num("extra", 0); const int noisy = (int)o.num("noisy", 0), branchTimes = (int)o.num("branchtimes", 1), furtherTimes = (int)o.num("furthertimes", 1);
     { std::stringstream list(o.str("ensemble")); std::string net; while (std::getline(list, net, ',')) { g_ensemble.push_back(std::make_unique<Big::Weights>()); if (!Big::load(net.c_str(), *g_ensemble.back())) { std::printf("can't use %s\n", net.c_str()); std::exit(1); } } }
     if ((mix > 0 || extra > 0) && g_ensemble.empty()) { std::printf("mix and extra need an ensemble\n"); std::exit(1); }
@@ -203,7 +209,7 @@ static void readGames(const Options& o, std::vector<Position>& train, std::vecto
                 std::mt19937_64 rng(teacher || extra > 0 ? seed * 1000003 + (u64)g * 7919 : 0);      // (both times the same)
                 Board b; boardFromFen(STARTING_POS_FEN, b);
                 static thread_local std::vector<int> smooth; smooth.assign((size_t)count, 0);
-                static thread_local std::vector<std::pair<Board, int>> group;
+                struct Member { Board x; int v, side; }; static thread_local std::vector<Member> group;
                 if (follow > 0 && !hold && write)                 // the chances to win from here on: this score, the next one, ... , each counting less
                 {
                     double v = -1;                                // (white's)
@@ -242,7 +248,7 @@ static void readGames(const Options& o, std::vector<Position>& train, std::vecto
                     if (teacher == 0 || games_)
                     {
                         if (i >= random && std::abs(score) < (hold ? 5000 : farthest) && (noisy > 0 || (m.isQuiet() && !(m.flags >= P::KnightPromotion && m.flags < P::CastleShort))) && !b.isChecked(b.SideToMove)) put(b, follow > 0 && !hold ? smooth[(size_t)i] : score, result, 0);
-                        Board side; group.clear();
+                        Board side; group.clear(); int plies = 0;
                         for (bool known = false; branch < branches; branch++)
                         {
                             const size_t q = p + 8 + 4 * (size_t)count + 6 * (size_t)branch;
@@ -254,21 +260,23 @@ static void readGames(const Options& o, std::vector<Position>& train, std::vecto
                             const Move other = TT::fromMove16(from, (u32)(code & 0x7FFF));
                             known = !other.isNull();
                             if (!known) continue;
-                            side.play(from, other);
+                            side.play(from, other); plies = goesOn ? plies + 1 : 0;
                             if (!useBranches || ((code & 0x8000) && noisy < 2) || std::abs(v) >= (hold ? 5000 : farthest) || (goesOn && useBranches == 2)) continue;
                             if (side.isChecked(side.SideToMove)) continue;
-                            if (together < 1 && !hold && !goesOn) { group.push_back({ side, v }); continue; }
+                            if (!hold && (!goesOn || resolve)) { group.push_back({ side, v, plies & 1 ? -1 : 1 }); continue; }
                             for (int n = 0; n < (hold ? 1 : goesOn ? furtherTimes : branchTimes); n++) put(side, v, 3, goesOn ? 2 : 1);
                         }
                         double off = 0;                                          // how far the network is off on average, in chances to win
                         const auto chance = [&](double x) { return 1 / (1 + std::exp(-x / givenK)); };
-                        if (write && group.size() > 1) { for (auto& [x, v] : group) off += chance(v) - chance(staticEval(x)); off /= (double)group.size(); }
-                        for (auto& [x, v] : group)
-                        {
-                            const double t = std::clamp(chance(v) - (1 - together) * off, 1e-6, 1 - 1e-6);
-                            const int score = group.size() > 1 && write ? (int)std::lround(std::clamp(givenK * std::log(t / (1 - t)), -4900.0, 4900.0)) : v;
-                            for (int n = 0; n < branchTimes; n++) put(x, score, 3, 1);
-                        }
+                        if (write && together < 1 && group.size() > 1) { for (auto& [x, v, way] : group) off += way * (chance(v) - chance(staticEval(x))); off /= (double)group.size(); }
+                        for (int n = 0; n < branchTimes; n++)
+                            for (size_t c = 0; c < group.size(); c++)
+                            {
+                                auto& [x, v, way] = group[c];
+                                const double t = std::clamp(chance(v) - way * (1 - together) * off, 1e-6, 1 - 1e-6);
+                                put(x, together < 1 && group.size() > 1 && write ? (int)std::lround(std::clamp(givenK * std::log(t / (1 - t)), -4900.0, 4900.0)) : v, 3, 1);
+                                if (write) train[at - 1].result |= (u8)((c + 1 < group.size() ? 4 : 0) | (way < 0 ? 8 : 0));
+                            }
                     }
                     if (extra > 0 && !hold && i >= random)              // positions nobody has searched, after one or two random moves: the ensemble's opinion
                         for (int left = (int)extra + ((double)(rng() % 1000) < 1000 * (extra - std::floor(extra))); left > 0; left--)
@@ -301,7 +309,7 @@ static void readGames(const Options& o, std::vector<Position>& train, std::vecto
     if (dump) std::fclose(dump);
     const size_t most = (size_t)o.num("max", 1e12);
     for (auto& p : held) check.insert(check.end(), p.begin(), p.end());
-    if (train.size() > most) { std::mt19937_64 rng(seed); std::shuffle(train.begin(), train.end(), rng); train.resize(most); }
+    if (train.size() > most) { std::mt19937_64 rng(seed); std::shuffle(train.begin(), train.end(), rng); train.resize(most); for (auto& p : train) p.result &= 3; }
     std::printf("%zu games%s, %.2f M positions to train on, %.2f M to check\n", games.size(), bad ? " (some unreadable)" : "", train.size() / 1e6, check.size() / 1e6);
     Errors e; for (auto& p : present) for (int i = 0; i < 3; i++) { e.sum[i] += p.sum[i]; e.n[i] += p.n[i]; }
     if (const i64 n = e.n[0] + e.n[1] + e.n[2]) std::printf("the engine's present evaluation: check %.6f (k %.0f, lambda %.2f)", (e.sum[0] + e.sum[1] + e.sum[2]) / (double)n, givenK, givenLambda);
@@ -329,7 +337,7 @@ constexpr float LIMIT = 1.98f;
 // ---- what the threads share while they work on SUB positions
 alignas(64) static uint16_t g_rows[2 * SUB][32];
 static u8 g_count[2 * SUB], g_king[2 * SUB]; static uint16_t g_set[SUB][G];             // the rows of output weights of a position, one of every group: they are added up
-alignas(64) static float g_target[SUB], g_error[SUB];
+alignas(64) static float g_target[SUB], g_error[SUB]; static u8 g_goesOn[SUB]; static float g_side[SUB];   // (the next one belongs to the same group; -1: the other side to move)
 
 struct Barrier
 {
@@ -359,7 +367,8 @@ static inline void expand(const Position& p, int i, float lambda, float k)
     g_king[2 * i] = g_area[p.own ^ turnOwn]; g_king[2 * i + 1] = g_area[p.other ^ turnOther];
     for (int q = 0; q < G; q++) g_set[i][q] = (uint16_t)(Big::GroupAt[q] + p.rows[q]);
     const float s = 1 / (1 + std::exp(-p.score / k));
-    g_target[i] = p.result == 3 ? s : lambda * s + (1 - lambda) * p.result * 0.5f;
+    g_target[i] = (p.result & 3) == 3 ? s : lambda * s + (1 - lambda) * p.result * 0.5f;
+    g_goesOn[i] = (p.result >> 2) & 1; g_side[i] = p.result & 8 ? -1.0f : 1.0f;
 }
 
 // ---- the hot part, for the CPU's widest vectors
@@ -566,7 +575,7 @@ int main(int argc, char** argv)
     g_blend = o.num("blend", 0);
     readGames(o, train, check);
     if (train.size() < 100000) { std::printf("too few positions\n"); return 1; }
-    auto lossOfResults = [&](double k) { double e = 0; i64 n = 0; for (size_t i = 0; i < train.size(); i += 1 + train.size() / 400000) if (train[i].result != 3) { const double p = 1 / (1 + std::exp(-train[i].score / k)) - train[i].result * 0.5; e += p * p; n++; } return n ? e / n : 0; };
+    auto lossOfResults = [&](double k) { double e = 0; i64 n = 0; for (size_t i = 0; i < train.size(); i += 1 + train.size() / 400000) if ((train[i].result & 3) != 3) { const double p = 1 / (1 + std::exp(-train[i].score / k)) - train[i].result * 0.5; e += p * p; n++; } return n ? e / n : 0; };
     double k = o.num("k", 0);
     {
         double best = 1e9, at = 163;
@@ -587,15 +596,19 @@ int main(int argc, char** argv)
     const double epochs = o.num("epochs", 10), lr = o.num("lr", 0.001), lrend = o.num("lrend", 0.01), decay = o.num("decay", 0.01), power = o.num("power", 2);
     const float lambda = (float)o.num("lambda", 0.75), kf = (float)k;
     g_ownAreas = (float)o.num("areas", 1);
-    const i64 batches = std::max<i64>(1, (i64)(epochs * train.size() / batch)), n = (i64)train.size();
+    const float apart = (float)o.num("apart", 1), common = (float)o.num("common", 1);
+    const i64 batches = std::max<i64>(1, (i64)(epochs * train.size() / batch)), B = std::clamp<i64>((i64)o.num("block", apart != 1 || common != 1 ? 16 : 1), 1, 64), n = (i64)train.size() / B * B, blocks = n / B;
+    if (SUB / T % B) { std::printf("block: 1, 2, 4, 8, 16, 32 or 64\n"); return 1; }
     std::vector<std::pair<i64, i64>> orders;                        // every epoch visits the positions in another order: position i * a + b
-    for (int e = 0; e <= (int)epochs + 1; e++) { i64 a = (i64)(n * (0.3 + 0.4 * (rng() % 1000003) / 1000003.0)) | 1; while (std::gcd(a, n) != 1) a += 2; orders.push_back({ a % n, (i64)(rng() % (u64)n) }); }
+    for (int e = 0; e <= (int)epochs + 1; e++) { i64 a = (i64)(blocks * (0.3 + 0.4 * (rng() % 1000003) / 1000003.0)) | 1; while (std::gcd(a, blocks) != 1) a += 2; orders.push_back({ a % blocks, (i64)(rng() % (u64)blocks) }); }
     std::vector<double> loss(T, 0); double shown = 0, checked = 0; std::atomic<i64> dummy{ 0 };
     const auto t0 = std::chrono::steady_clock::now();
     std::printf("%d neurons, %d threads, %lld batches of %d, k %.0f, lambda %.2f\n", H, T, (long long)batches, batch, k, lambda); std::fflush(stdout);
 
+    const bool groups = apart != 1 || common != 1;
     auto errors = [&](int t, int count, bool learn)
     {
+        float slope[SUB], sum = 0; int members = 0;
         for (int i = count * t / T; i < count * (t + 1) / T; i++)
         {
             float x = 0; for (int q = 0; q < G; q++) x += g_outBias[g_set[i][q]];
@@ -603,6 +616,14 @@ int main(int argc, char** argv)
             const float p = 1 / (1 + std::exp(-x)), d = p - g_target[i];
             const int pieces = g_count[2 * i];
             if (!learn) { g_errorBy[t][pieces] += d * d; g_countBy[t][pieces]++; }
+            if (learn && groups)                                 // (the sum of the squares is that of the differences to the mean and that of the mean, each has its own weight)
+            {
+                loss[t] += d * d; g_error[i] = g_side[i] * d; slope[i] = g_side[i] * 2 * p * (1 - p) / batch * g_weight[pieces]; sum += g_error[i]; members++;
+                if (g_goesOn[i] && (i + 1) % B) continue;                // (a group may lie across the end of a block: two groups then)
+                const float mean = sum / members;
+                for (int j = i + 1 - members; j <= i; j++) g_error[j] = (members > 1 ? apart * (g_error[j] - mean) + common * mean : g_error[j]) * slope[j];
+                sum = 0; members = 0; continue;
+            }
             if (power == 2) { loss[t] += d * d; g_error[i] = learn ? 2 * d * p * (1 - p) / batch * g_weight[pieces] : 0; }
             else { const double a = std::abs(d); loss[t] += std::pow(a, power); g_error[i] = learn ? (float)(power * std::pow(a, power - 1) * (d > 0 ? 1 : -1) * p * (1 - p) / batch) * g_weight[pieces] : 0; }
         }
@@ -643,7 +664,7 @@ int main(int argc, char** argv)
             for (int sub = 0; sub < subs; sub++)
             {
                 const auto [a, off] = orders[epoch];
-                auto at = [&](i64 i) { return (size_t)(((unsigned __int128)(u64)i * (u64)a + (u64)off) % (u64)n); };
+                auto at = [&](i64 i) { return (size_t)(((unsigned __int128)(u64)(i / B) * (u64)a + (u64)off) % (u64)blocks * (u64)B + (u64)(i % B)); };
                 for (int i = SUB * t / T; i < SUB * (t + 1) / T; i++) { __builtin_prefetch(&train[at(k0 + i + 24)]); expand(train[at((k0 + i) % n)], i, lambda, kf); }
                 g_barrier.wait(); forward(s, SUB);
                 g_barrier.wait(); errors(t, SUB, true);
