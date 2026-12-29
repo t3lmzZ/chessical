@@ -7,6 +7,7 @@ The selective search (UCI option `Search` = `Strong`), its measurements and what
 - `Exact` is still the default and unchanged: same `bench` node counts as the network branch, `verify 5 3 0` with 0 mismatches.
 - The self-checking build (`-DCHESSICAL_CHECK`) covers strong mode: evaluations, hash keys, legality, check flags and evasions without a difference on 8 positions.
 - **The embedded network is `m6` now**, with 8 king areas: an average of five networks from 100 million positions. Another average of the same family (`b3`, hardly different on every yardstick) was **+37 Elo (+32 to +43) against `m5`**, 8566 games at equal nodes.
+- **With clocks (3 s + 30 ms) the engine of 29 December, 08:00 is +46 Elo (+29 to +64) against that of 28 December, 21:00**, 400 games: networks `m1` to `m6` and 3% more speed.
 - `m5` was +21 (+15 to +27) against `m2`, from two hours of training games of a new kind (see "What counts is telling neighbours apart"), and `m2` +2 (-4 to +8) against `m1`.
 - Strong mode has its own network (`m1` on 28 December): 512 neurons with 4 king areas as before, but output weights that depend on **who attacks whom** (see there). **+35 Elo (+29 to +41) at equal nodes** (`j1`, 7820 games) against `i3`. It costs 10 to 12% time; with clocks (1 s + 10 ms) `j2` is +17 (+3 to +31), 800 games.
 - `m1` is the **average of two networks** that learned from different shares of the games: **+24 Elo (+18 to +31)** against `j2`, 6088 games at equal nodes, and no slower.
@@ -386,6 +387,8 @@ Without a network's opinion the spread among neighbours is 10.96, so the network
 | ... and moves answered by a capture count, with the first quiet position after it (`resolve=1`) | 8,142 | +4 (-2 to +10) | 6.478 | 9.757 | 11.212 |
 
 So telling neighbours apart isn't everything: errors that all neighbours share cost as much. What did help: the new games, 8 king areas, `even=1`, and averaging. New index from 12 matches: 36 x neighbours + 24 x first yardstick + 31 x new games. With it all averages of today's networks are within 2 Elo of each other: with these games nothing more can be had, the next step needs more of them.
+
+Also tried with the 100 million positions, without success: 768 neurons (from `m6`, the new ones starting with random numbers: neighbours 6.603, first yardstick 9.772, new games 11.174, against 6.572, 9.727, 11.139 for 512 trained the same way); a network from random numbers, 10 epochs (0.01089 on the positions to check, 0.0101 to 0.0104 for the others); training on once more from the average (the average with it is as good as before).
 
 Ten positions out of the same search tree, compared with each other (`-DCHESSICAL_SAMPLES=10`, `CHESSICAL_TREE=100`), make no better yardstick.
 
