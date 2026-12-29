@@ -1265,18 +1265,26 @@ struct Board
     __attribute__((noinline)) void refreshBig(int side, BigCache& cache)
     {
         const int x = BigView[side], m = 2 * BigArea[side] + (x & 1);
-        int16_t* const n = cache.n[side][m];
+        int16_t* const n = cache.n[side][m], * const to = BigNet[side];
+        const int16_t* more[64], * less[64]; int mores = 0, lesses = 0;            // the rows to add and to subtract
         for (int c = 0; c < 2; c++)
             for (int t = 0; t < 6; t++)
             {
                 u64& old = cache.bb[side][m][c][t];
                 const u64 now = BB[c] & BB[t + 2];
                 const int16_t (*rows)[Big::Hidden] = Big::weights().Features[BigArea[side]] + (c == side ? 0 : 384) + t * 64;
-                for (u64 bits = now & ~old; bits; bits = ClearLSB(bits)) { const int16_t* const row = rows[LSB(bits) ^ x]; for (int i = 0; i < Big::Hidden; i += Ev::Lanes) Ev::store(n + i, Ev::add(Ev::load(n + i), Ev::load(row + i))); }
-                for (u64 bits = old & ~now; bits; bits = ClearLSB(bits)) { const int16_t* const row = rows[LSB(bits) ^ x]; for (int i = 0; i < Big::Hidden; i += Ev::Lanes) Ev::store(n + i, Ev::sub(Ev::load(n + i), Ev::load(row + i))); }
+                for (u64 bits = now & ~old; bits; bits = ClearLSB(bits)) more[mores++] = rows[LSB(bits) ^ x];
+                for (u64 bits = old & ~now; bits; bits = ClearLSB(bits)) less[lesses++] = rows[LSB(bits) ^ x];
                 old = now;
             }
-        std::memcpy(BigNet[side], n, sizeof BigNet[side]);
+        for (int i = 0; i < Big::Hidden; i += 8 * Ev::Lanes)                       // eight vectors at a time stay in registers
+        {
+            Ev::Vec v[8];
+            for (int k = 0; k < 8; k++) v[k] = Ev::load(n + i + k * Ev::Lanes);
+            for (int r = 0; r < mores; r++) for (int k = 0; k < 8; k++) v[k] = Ev::add(v[k], Ev::load(more[r] + i + k * Ev::Lanes));
+            for (int r = 0; r < lesses; r++) for (int k = 0; k < 8; k++) v[k] = Ev::sub(v[k], Ev::load(less[r] + i + k * Ev::Lanes));
+            for (int k = 0; k < 8; k++) { Ev::store(n + i + k * Ev::Lanes, v[k]); Ev::store(to + i + k * Ev::Lanes, v[k]); }
+        }
     }
     void refreshBig(BigCache& cache) { for (int side = 0; side < 2; side++) { setBigView(side); refreshBig(side, cache); } BigReady = true; }
     //from the position before, by the move that led here
@@ -2892,9 +2900,27 @@ private:
     // selection sort step: the best remaining move goes to 'first' (on equal scores the later one, as the original)
     inline void pickBest(int first, int end)
     {
-        int best = first, bestScore = scores[first];
-        for (int i = first + 1; i < end; i++)
-            if (scores[i] >= bestScore) { best = i; bestScore = scores[i]; }
+        int best = first;
+#if CHESSICAL_AVX2
+        if (end - first > 8)                    // eight columns: the best score of each and where it was, then the best of these
+        {
+            __m256i at = _mm256_add_epi32(_mm256_set1_epi32(first), _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7)), top = _mm256_loadu_si256((const __m256i*)(scores + first)), where = at;
+            for (int i = first + 8; ; i += 8)
+            {
+                if (i > end - 8) { if (i >= end) break; i = end - 8; }                    // (the last eight: some of them for the second time)
+                at = _mm256_add_epi32(_mm256_set1_epi32(i), _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7));
+                const __m256i s = _mm256_loadu_si256((const __m256i*)(scores + i));
+                where = _mm256_blendv_epi8(at, where, _mm256_cmpgt_epi32(top, s)); top = _mm256_max_epi32(top, s);
+            }
+            const auto largest = [](__m256i v) { __m128i x = _mm_max_epi32(_mm256_castsi256_si128(v), _mm256_extracti128_si256(v, 1)); x = _mm_max_epi32(x, _mm_shuffle_epi32(x, 0x4E)); return _mm_cvtsi128_si32(_mm_max_epi32(x, _mm_shuffle_epi32(x, 0xB1))); };
+            best = largest(_mm256_and_si256(where, _mm256_cmpeq_epi32(top, _mm256_set1_epi32(largest(top)))));
+        }
+        else
+#endif
+        {
+            int bestScore = scores[first];
+            for (int i = first + 1; i < end; i++) if (scores[i] >= bestScore) { best = i; bestScore = scores[i]; }
+        }
         if (best != first) { std::swap(moves[best], moves[first]); std::swap(scores[best], scores[first]); }
     }
 
@@ -3844,11 +3870,12 @@ private:
 
     //The evaluation of a position with all pieces is off by less than half as much as that of one with 22 or fewer (measured against
     //searches of depth 4 to 8). So the margins of decisions by the evaluation alone are this many % of the usual ones. 'where': see S_WideWhere
-    static inline int width(const Board& b, int where, int eval = 0)
+    struct Width
     {
-        if ((Tune::S_WideFew == 100 && Tune::S_WideMany == 100) || !(Tune::S_WideWhere & where)) return 100;
-        return Tune::S_WideFew - (Tune::S_WideFew - Tune::S_WideMany) * std::max(0, std::popcount(b.White | b.Black) - 22) / 10 + std::min(std::abs(eval), 600) * Tune::S_WideEval / 1000;
-    }
+        int pieces;                     // (worked out once for a position)
+        explicit Width(const Board& b) : pieces(Tune::S_WideFew - (Tune::S_WideFew - Tune::S_WideMany) * std::max(0, std::popcount(b.White | b.Black) - 22) / 10) {}
+        inline int operator()(int where, int eval = 0) const { return Tune::S_WideWhere & where ? pieces + std::min(std::abs(eval), 600) * Tune::S_WideEval / 1000 : 100; }
+    };
 
     //'d' plies count as this many for a margin: from the fifth on only 'more' % of one
     static inline int plies100(int d, int more) { return more == 100 || d <= 4 ? 100 * d : 400 + (d - 4) * more; }
@@ -4136,7 +4163,7 @@ private:
             //opponent can stand pat there, so a capture that leads to an evaluation <= alpha changes nothing.
             //(What the captures left out could have reached isn't counted in the score: that was 15 Elo weaker)
             const u64 enemy = current.SideToMove == WHITE ? current.Black : current.White;
-            const int wide = width(current, 16, stand), need = alpha - stand - Tune::S_DeltaNew * wide / 100;
+            const int wide = Width(current)(16, stand), need = alpha - stand - Tune::S_DeltaNew * wide / 100;
             Board::CheckInfo ci;
             current.checkInfo(ci);
             u64 victims = enemy;
@@ -4242,6 +4269,7 @@ private:
         }
         setKeys(ply);
         if (!singular) here.ttPv = pv || (hit && tt.pv);
+        const Width width(current);
         if (root && bm.isNull()) bm = pvBuffer[0];
         const bool ttCapture = !bm.isNull() && !bm.isQuiet();
 
@@ -4286,7 +4314,7 @@ private:
         if (Tune::S_Hindsight && !singular && !root && !inCheck)
         {
             if (cameReduced >= Tune::S_HindUp && !worsening) d++;                                       // the reduction was too much
-            else if (cameReduced >= Tune::S_HindDown && d >= 2 && S.ply[ply - 1].eval != NO_EVAL && here.eval + S.ply[ply - 1].eval > Tune::S_HindSum * width(current, 2048) / 100) d--;
+            else if (cameReduced >= Tune::S_HindDown && d >= 2 && S.ply[ply - 1].eval != NO_EVAL && here.eval + S.ply[ply - 1].eval > Tune::S_HindSum * width(2048) / 100) d--;
         }
 
         bool threatsKnown = false;                          // 'here' has the threats of this position
@@ -4302,25 +4330,25 @@ private:
                     //How often is such a cut wrong? That doesn't depend on the depth, but on how the search got here: rarely after one of many late moves, more
                     //often after the first one or one with a good history, twice as often when the table says that the score is at most ... (1.5 million samples)
                     const int came = previous.isNull() ? Tune::S_RfpNull : Tune::S_RfpCame * std::clamp(here.cameHistory, -16000, 24000) / 8000 - Tune::S_RfpNumber * curves.ln[std::min(S.ply[ply - 1].number, 63)] / 16;
-                    const int margin = ((Tune::S_RfpPly * d - Tune::S_RfpLess) * exp1024(came - (cutNode ? Tune::S_RfpCut : 0) + (hit && tt.type == TT::LessOrEqual ? Tune::S_RfpUpper : 0) - (improving ? Tune::S_RfpImprove : 0)) / 1024 - 20) * width(current, 1, eval) / 100;
+                    const int margin = ((Tune::S_RfpPly * d - Tune::S_RfpLess) * exp1024(came - (cutNode ? Tune::S_RfpCut : 0) + (hit && tt.type == TT::LessOrEqual ? Tune::S_RfpUpper : 0) - (improving ? Tune::S_RfpImprove : 0)) / 1024 - 20) * width(1, eval) / 100;
                     left = eval - std::max(0, margin + std::abs(correction) * Tune::S_RfpCorr / 16) - beta;
                 }
-                else left = eval - (Tune::S_Rfp - (cutNode && !hit ? Tune::S_RfpNoHit : 0)) * plies100(d - improving, Tune::S_RfpMore) * width(current, 1, eval) / 10000 + (worsening ? Tune::S_RfpWorse : 0) -
+                else left = eval - (Tune::S_Rfp - (cutNode && !hit ? Tune::S_RfpNoHit : 0)) * plies100(d - improving, Tune::S_RfpMore) * width(1, eval) / 10000 + (worsening ? Tune::S_RfpWorse : 0) -
                     (Tune::S_RfpHistory && !previous.isNull() && previous.isQuiet() ? here.cameHistory * Tune::S_RfpHistory / 16384 : 0) - std::abs(correction) * Tune::S_RfpCorr / 16 - beta;
                 if ((left >= 0 || (Tune::S_RfpAttack && left + Tune::S_RfpAttack >= 0 && current.attacksBetter(current.SideToMove == WHITE))) && (!Tune::S_RfpPieces || pieces) && ((!Tune::S_RfpThreat && !Tune::S_RfpThreat2) || left >= Tune::S_RfpThreat + 4 * Tune::S_RfpThreat2 || left >= margin(Tune::S_RfpThreat, Tune::S_RfpThreat2))) return beta + (eval - beta) * Tune::S_BlendRfp / 100;
             }
             //far below alpha: only captures could help
-            if (d <= Tune::S_RazorDepth && !Ev::isCheckmate(alpha) && eval + (Tune::S_Razor * d * d + Tune::S_RazorBase) * width(current, 2, eval) / 100 < alpha)
+            if (d <= Tune::S_RazorDepth && !Ev::isCheckmate(alpha) && eval + (Tune::S_Razor * d * d + Tune::S_RazorBase) * width(2, eval) / 100 < alpha)
             {
                 const int s = strongQuiet(ply, alpha, alpha + 1, gen);
                 if (searchStopped()) return 0;
                 if (s <= alpha) return s;
             }
             //the opponent may move twice, and it still isn't enough
-            if (d >= 2 && (cutNode || !Tune::S_NullCut) && eval >= beta && here.eval >= beta - Tune::S_NullSlope * d + Tune::S_NullMargin * width(current, 32, eval) / 100 && pieces && !previous.isNull() && !Ev::isCheckmate(beta) &&
+            if (d >= 2 && (cutNode || !Tune::S_NullCut) && eval >= beta && here.eval >= beta - Tune::S_NullSlope * d + Tune::S_NullMargin * width(32, eval) / 100 && pieces && !previous.isNull() && !Ev::isCheckmate(beta) &&
                 ((!Tune::S_NullThreat && !Tune::S_NullThreat2) || here.eval >= beta - Tune::S_NullSlope * d + Tune::S_NullMargin + margin(Tune::S_NullThreat, Tune::S_NullThreat2)))
             {
-                const int r = Tune::S_NullBase + d * Tune::S_NullDepth / 128 + std::min((eval - beta) * 100 / (Tune::S_NullDiv * width(current, 4096)), Tune::S_NullMax) + (ttCapture ? Tune::S_NullTTCap : 0) + (improving ? Tune::S_NullImprove : 0) + (Tune::S_NullPieces ? (std::popcount(current.White | current.Black) - 20) * Tune::S_NullPieces / 192 : 0);
+                const int r = Tune::S_NullBase + d * Tune::S_NullDepth / 128 + std::min((eval - beta) * 100 / (Tune::S_NullDiv * width(4096)), Tune::S_NullMax) + (ttCapture ? Tune::S_NullTTCap : 0) + (improving ? Tune::S_NullImprove : 0) + (Tune::S_NullPieces ? (std::popcount(current.White | current.Black) - 20) * Tune::S_NullPieces / 192 : 0);
                 Board& nxt = positions[ply + 1];
                 TT::prefetch(current.ZobristHash ^ ZobristSide ^ (current.EnPassant ? ZobristFlags[LSB(current.EnPassant)] : 0));
                 if (!Big::ready) needNet(ply); else if (!current.BigReady) computeBig(ply);
@@ -4355,7 +4383,7 @@ private:
         if (!threatsKnown) findThreats(current, here);
 
         //a good capture that beats beta by a lot in a shallower search
-        const int high = beta + Tune::S_ProbCut * width(current, 64, beta) / 100 - (improving ? Tune::S_ProbImprove : 0);
+        const int high = beta + Tune::S_ProbCut * width(64, beta) / 100 - (improving ? Tune::S_ProbImprove : 0);
         if (!pv && !inCheck && !singular && d >= Tune::S_ProbDepth && !Ev::isCheckmate(beta) && !(hit && tt.type != TT::None && tt.score < high))
         {
             MoveGen g = gen;
@@ -4376,7 +4404,7 @@ private:
             }
         }
 
-        if (!pv && !singular && hit && tt.depth >= d - 4 && tt.type != TT::LessOrEqual && tt.type != TT::None && tt.score >= beta + Tune::S_SmallProb * width(current, 256) / 100 && !Ev::isCheckmate(tt.score) && !Ev::isCheckmate(beta)) return beta + Tune::S_SmallProb * width(current, 256) / 100;
+        if (!pv && !singular && hit && tt.depth >= d - 4 && tt.type != TT::LessOrEqual && tt.type != TT::None && tt.score >= beta + Tune::S_SmallProb * width(256) / 100 && !Ev::isCheckmate(tt.score) && !Ev::isCheckmate(beta)) return beta + Tune::S_SmallProb * width(256) / 100;
 
         const int alpha0 = alpha;
         const Move counterMove = ply > 0 ? S.counter[S.ply[ply - 1].cont] : Move();
@@ -4454,7 +4482,7 @@ private:
                     if (count >= (Tune::S_LmpBase + d * d * Tune::S_LmpDepth / 16) * (improving ? 100 : Tune::S_LmpNot) / 100 * (cutNode ? Tune::S_LmpCut : 100) / 100 * (Tune::S_LmpPieces ? 100 + (std::popcount(current.White | current.Black) - 20) * Tune::S_LmpPieces / 12 : 100) / 100 - (worsening ? Tune::S_LmpWorse : 0) + (pv ? Tune::S_LmpPv : 0) + (threat ? Tune::S_LmpThreat : 0)) skipQuiets = true;
                     if (!inCheck && noCheck && lmrDepth <= Tune::S_FutDepth)
                     {
-                        const int reach = here.eval + (100 * Tune::S_FutBase + Tune::S_Fut * plies100(lmrDepth, Tune::S_FutMore)) * width(current, 4, here.eval) / 10000 + history * Tune::S_FutHist / 4096 + (best < here.eval - 20 ? Tune::S_FutLow : 0) + (threat ? Tune::S_FutThreat : 0) + (Tune::S_FutAttack && attacksAfter(current, m) ? Tune::S_FutAttack : 0);
+                        const int reach = here.eval + (100 * Tune::S_FutBase + Tune::S_Fut * plies100(lmrDepth, Tune::S_FutMore)) * width(4, here.eval) / 10000 + history * Tune::S_FutHist / 4096 + (best < here.eval - 20 ? Tune::S_FutLow : 0) + (threat ? Tune::S_FutThreat : 0) + (Tune::S_FutAttack && attacksAfter(current, m) ? Tune::S_FutAttack : 0);
                         if (reach <= alpha) { if (Tune::S_FutSoft) best = std::max(best, reach); if (!Tune::S_FutAttack) skipQuiets = true; continue; }     // (it might reach that much)
                     }
                     if (lmrDepth <= Tune::S_HistDepth && history < -Tune::S_HistPrune * d) continue;
@@ -4462,7 +4490,7 @@ private:
                 }
                 else
                 {
-                    if (!inCheck && noCheck && lmrDepth <= 6 && (stage == Bad || Tune::S_FutGood < 9999) && (stage == Bad ? 0 : Tune::S_FutGood) + here.eval + (Tune::S_FutCapture + Tune::S_FutCapture * lmrDepth) * width(current, 8, here.eval) / 100 + SeeValue[m.target >> 2] + history * Tune::S_FutCapHist / 4096 <= alpha) continue;
+                    if (!inCheck && noCheck && lmrDepth <= 6 && (stage == Bad || Tune::S_FutGood < 9999) && (stage == Bad ? 0 : Tune::S_FutGood) + here.eval + (Tune::S_FutCapture + Tune::S_FutCapture * lmrDepth) * width(8, here.eval) / 100 + SeeValue[m.target >> 2] + history * Tune::S_FutCapHist / 4096 <= alpha) continue;
                     if (stage == Bad && d <= 9 && !seeAtLeast(current, m, -Tune::S_SeeCapture * d - history * Tune::S_SeeHist / 4096)) continue;
                 }
             }
@@ -4472,13 +4500,13 @@ private:
             if (!root && !singular && m == bm && hit && d >= Tune::S_SingularDepth + (here.ttPv ? 1 : 0) && 100 * ply < Tune::S_ExtPly * depth && tt.depth >= d - Tune::S_SingularTT &&
                 (tt.type == TT::Exact || tt.type == TT::GreaterOrEqual || (Tune::S_SingularAll && tt.type != TT::None)) && !Ev::isCheckmate(tt.score))
             {
-                const int target = tt.score - d * (here.ttPv && !pv ? 100 + Tune::S_SingularPv : 100) * Tune::S_Singular * width(current, 128) / 160000;
+                const int target = tt.score - d * (here.ttPv && !pv ? 100 + Tune::S_SingularPv : 100) * Tune::S_Singular * width(128) / 160000;
                 here.excluded = m;
                 const int s = strong(ply, (d - 1) / 2, target - 1, target, cutNode, gen);
                 here.excluded = Move();
                 if (searchStopped()) return 0;
                 singularMove = s < target;
-                if (s < target) { const int w = width(current, 1024); extension = 1 + (!pv && s < target - (Tune::S_Double + (quiet ? 0 : Tune::S_DoubleCap)) * w / 100) + (!pv && quiet && s < target - Tune::S_Triple * w / 100); }
+                if (s < target) { const int w = width(1024); extension = 1 + (!pv && s < target - (Tune::S_Double + (quiet ? 0 : Tune::S_DoubleCap)) * w / 100) + (!pv && quiet && s < target - Tune::S_Triple * w / 100); }
                 else if (s >= beta && !Ev::isCheckmate(s)) return s;                          // several moves beat beta
                 else if (tt.score >= beta) extension = -Tune::S_Negative;
                 else if (cutNode) extension = -2;
@@ -4531,7 +4559,7 @@ private:
                 here.reduced = 0;
                 if (s > alpha && reduced < newDepth && !searchStopped())
                 {
-                    newDepth += (s > best + (Tune::S_Deeper + Tune::S_DeeperDepth * newDepth) * width(current, 1024) / 100) - (s < best + Tune::S_Shallower);
+                    newDepth += (s > best + (Tune::S_Deeper + Tune::S_DeeperDepth * newDepth) * width(1024) / 100) - (s < best + Tune::S_Shallower);
                     if (newDepth > reduced) s = -strong(ply + 1, newDepth, -alpha - 1, -alpha, !cutNode, gen);
                     if (quiet && !searchStopped() && (s <= alpha || s >= beta)) learnContinuation(ply, m, (s <= alpha ? -malusFor(newDepth) : bonusFor(newDepth)) * Tune::S_ContBonus / 100);
                 }
@@ -4553,7 +4581,7 @@ private:
                     if (s >= beta)
                     {
                         here.cutoffs++;
-                        const int bonus = bonusFor(d + (best > beta + Tune::S_BonusHigh * width(current, 1024) / 100 ? 1 : 0)) + (m == bm ? Tune::S_BonusHash : 0), malus = malusFor(d);
+                        const int bonus = bonusFor(d + (best > beta + Tune::S_BonusHigh * width(1024) / 100 ? 1 : 0)) + (m == bm ? Tune::S_BonusHash : 0), malus = malusFor(d);
                         if (quiet)
                         {
                             if (here.killers[0] != m) { here.killers[1] = here.killers[0]; here.killers[0] = m; }
@@ -4661,7 +4689,7 @@ private:
         S.rootBest = Move();
         if (depth == 1) std::fill(std::begin(rootNodes), std::end(rootNodes), 0);
         const int last = positions[0].SideToMove * score;
-        int alpha = MIN_ALPHA, beta = MAX_BETA, delta = std::max(3, (Tune::S_Window + std::min(last * last / 25000, 100) * Tune::S_WindowScore / 10) * width(positions[0], 512) / 100), s, d = depth;
+        int alpha = MIN_ALPHA, beta = MAX_BETA, delta = std::max(3, (Tune::S_Window + std::min(last * last / 25000, 100) * Tune::S_WindowScore / 10) * Width(positions[0])(512) / 100), s, d = depth;
         if (depth >= 5 && !Ev::isCheckmate(last)) { alpha = std::max(MIN_ALPHA, last - delta); beta = std::min(MAX_BETA, last + delta); }
         while (true)
         {

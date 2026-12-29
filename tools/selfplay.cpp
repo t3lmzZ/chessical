@@ -217,7 +217,7 @@ struct Player
             follow(b, &other, 1, ply, nodes);
         }
     }
-    // the moves that look best after a search of depth 1, and one of the others
+    // the moves that look best after a search of depth 1, and one of the others (choosing them by the quiescence search alone is no faster)
     void siblings(const Board& b, const Move* list, int n, int ply, int count, i64 nodes)
     {
         std::vector<std::pair<int, Move>> order;

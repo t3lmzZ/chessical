@@ -598,7 +598,7 @@ int main(int argc, char** argv)
     g_ownAreas = (float)o.num("areas", 1);
     const float apart = (float)o.num("apart", 1), common = (float)o.num("common", 1);
     const i64 batches = std::max<i64>(1, (i64)(epochs * train.size() / batch)), B = std::clamp<i64>((i64)o.num("block", apart != 1 || common != 1 ? 16 : 1), 1, 64), n = (i64)train.size() / B * B, blocks = n / B;
-    if (SUB / T % B) { std::printf("block: 1, 2, 4, 8, 16, 32 or 64\n"); return 1; }
+    if (SUB % B) { std::printf("block: 1, 2, 4, 8, 16, 32 or 64\n"); return 1; }
     std::vector<std::pair<i64, i64>> orders;                        // every epoch visits the positions in another order: position i * a + b
     for (int e = 0; e <= (int)epochs + 1; e++) { i64 a = (i64)(blocks * (0.3 + 0.4 * (rng() % 1000003) / 1000003.0)) | 1; while (std::gcd(a, blocks) != 1) a += 2; orders.push_back({ a % blocks, (i64)(rng() % (u64)blocks) }); }
     std::vector<double> loss(T, 0); double shown = 0, checked = 0; std::atomic<i64> dummy{ 0 };
@@ -609,7 +609,7 @@ int main(int argc, char** argv)
     auto errors = [&](int t, int count, bool learn)
     {
         float slope[SUB], sum = 0; int members = 0;
-        for (int i = count * t / T; i < count * (t + 1) / T; i++)
+        for (int i = (int)(count / B * t / T * B); i < (int)(count / B * (t + 1) / T * B); i++)       // (whole blocks)
         {
             float x = 0; for (int q = 0; q < G; q++) x += g_outBias[g_set[i][q]];
             for (int s = 0; s < T; s++) x += g_slice[s]->part[i];
