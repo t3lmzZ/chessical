@@ -190,6 +190,7 @@ struct Player
     Board board;                                    // the game, with a key of its own: the players don't share results in the hash table
     Numbers numbers = g_numbers;
     std::vector<Branch> branches;
+    Player() { u64 k = 1; for (auto& one : searcher->sample) { one.random *= k; k += 2; } }
     void begin(u64 key, bool forget) { boardFromFen(STARTING_POS_FEN, board); board.ZobristHash ^= key; seen.clear(); seen.add(board.ZobristHash); branches.clear(); if (forget) searcher->forgetGame(); }
     void play(const Move& m, bool forGood) { Board x; x.play(board, m); board = x; if (forGood) seen.clear(); seen.add(board.ZobristHash); }
     int search(const Board& b, const HistorySet& history, int half, i64 nodes, Move& best, bool everywhere = false)
@@ -197,7 +198,7 @@ struct Player
         Searcher& s = *searcher;
         s.reset(b, history, false, nodes * 6);
         s.makeSelective(half);
-        s.sample.judged = 0; s.sample.ply = 0;
+        for (auto& one : s.sample) { one.judged = 0; one.ply = 0; }
         const bool inCheck = b.isChecked(b.SideToMove);
         const i64 start = g_timeShare > 0 ? threadTime() : 0;
         do { s.searchDeeper(); best = s.bestMove(); }
@@ -342,11 +343,11 @@ static int playGame(Player& white, Player& black, const std::vector<Move>& openi
             const Move strong = m; const int found = score;
             if (g_loose > 0 && !two)
             {
-                const Searcher::Sample keep = p.searcher->sample;
+                const Searcher::Sample keep = p.searcher->sample[0];
                 Board y = b; y.ZobristHash ^= 0x9D39247E33776D41ULL;                 // (a key of its own: it doesn't see the results of the long search)
                 p.none.clear(); p.none.add(y.ZobristHash);
                 Move w; p.search(y, p.none, half, g_loose, w, true);
-                p.searcher->sample = keep;
+                p.searcher->sample[0] = keep;
                 if (!w.isNull()) m = w;
                 if (Player::noisy(strong)) score += 16000;                           // (as with rescore)
             }
@@ -360,7 +361,7 @@ static int playGame(Player& white, Player& black, const std::vector<Move>& openi
             if (&other != &p) use(other.numbers);
             if (g_tree > 0 && (int)(rng() % 100) < g_tree)
             {
-                const Searcher::Sample sample = p.searcher->sample;                  // (the next search has its own)
+                const Searcher::Sample sample = p.searcher->sample[0];               // (the next search has its own)
                 if (sample.ply > 0 && (int)(rng() % 100) < o.branching) other.follow(other.board, sample.path, sample.ply, ply, o.branchNodes);
             }
             else if (g_siblings > 0) { if ((int)(rng() % 100) < o.branching && std::abs(found) < 600 && !b.isChecked(b.SideToMove)) other.siblings(other.board, list, n, ply, g_siblings, o.branchNodes); }
@@ -551,9 +552,9 @@ static void expand(const std::vector<u8>& bytes, const std::vector<size_t>& game
                 {
                     if ((int)(player.rng() % 100) < branching && std::abs((int16_t)u16(p + 10 + 4 * (size_t)ply)) < 1000)
                     {
-                        Move best; player.search(b, seen, half, 4000, best, true);
-                        const Searcher::Sample sample = player.searcher->sample;
-                        if (sample.ply > 0) player.follow(b, sample.path, sample.ply, ply, branchNodes);
+                        Move best; player.search(b, seen, half, CHESSICAL_SAMPLES > 1 ? 20000 : 4000, best, true);
+                        const std::vector<Searcher::Sample> samples(std::begin(player.searcher->sample), std::end(player.searcher->sample));    // (-DCHESSICAL_SAMPLES=10: ten of the same search)
+                        for (const auto& one : samples) if (one.ply > 0) player.follow(b, one.path, one.ply, ply, branchNodes);
                     }
                 }
                 else if (ply >= random && n) player.branch(b, list, n, m, ply, branching, branchNodes);
