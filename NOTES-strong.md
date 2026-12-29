@@ -390,6 +390,30 @@ So telling neighbours apart isn't everything: errors that all neighbours share c
 
 Also tried with the 100 million positions, without success: 768 neurons (from `m6`, the new ones starting with random numbers: neighbours 6.603, first yardstick 9.772, new games 11.174, against 6.572, 9.727, 11.139 for 512 trained the same way); a network from random numbers, 10 epochs (0.01089 on the positions to check, 0.0101 to 0.0104 for the others); training on once more from the average (the average with it is as good as before).
 
+**What limits the network now is learning by heart.** Errors on the training games of 29 December, on those it learned from and on the one in 64 held back (all judged alike):
+
+| Network | Games, learned | held back | Alternatives, learned | held back |
+|---|---|---|---|---|
+| `m5`, never saw them | 7.01 | 7.05 | 13.09 | 13.07 |
+| `x1`, 3 epochs | 5.68 | 6.86 (+21%) | 10.15 | 11.46 (+13%) |
+| `n08`, 4 epochs more, from `m6` | 5.33 | 7.01 (+32%) | 9.14 | 11.23 (+23%) |
+| from random numbers, 10 epochs (`n09`) | 5.54 | 7.97 (+44%) | 8.52 | 11.97 (+41%) |
+| `m6`, the average of five | 5.61 | 6.70 (+19%) | 10.37 | 11.55 (+11%) |
+
+So more neurons can't help now, more games or independent opinions can.
+
+**Independent families know more together** (average of their evaluations; `n10` and `n11` started as imitations of `m1` from random numbers and then learned from all games):
+
+| Networks | First yardstick | New games | Search |
+|---|---|---|---|
+| `m6` alone | 9.573 | 10.921 | 11.067 |
+| `m6`, `n10` | 9.407 | 10.781 | 10.697 |
+| `m6`, `n10`, `n11` | 9.341 | 10.733 | 10.539 |
+| **`m6`, `n10`, `n11`, `n09`** | **9.274** | **10.676** | **10.425** |
+| six, among them two relatives of `m6` | 9.317 | 10.715 | 10.478 |
+
+Even `n09`, by far the worst alone (10.588), makes the others better. One network that learned from these four on 145 million positions nobody had searched (`teacher=2 ensemble=...`, 3 epochs, 13 minutes, starting from `m6`) has 6.396 among neighbours instead of 6.623, 9.475, 10.912 and 10.773. It still differs from its teachers by 0.00035, and that number was still falling at the end: here training for longer helps, since nothing can be learned by heart.
+
 Ten positions out of the same search tree, compared with each other (`-DCHESSICAL_SAMPLES=10`, `CHESSICAL_TREE=100`), make no better yardstick.
 
 **Openings.** All games here start with 7 to 10 random moves, real ones don't. Does the network know ordinary openings less well? 558 games from sensible openings (`CHESSICAL_SANE=100`) against 699 from random ones, share of the spread among neighbours that `m5` explains:

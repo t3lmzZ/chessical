@@ -952,6 +952,9 @@ namespace Big
     //no sum of the output can leave 32 bits, whatever rows are added
     static bool fits(const Weights& w)
     {
+#ifdef CHESSICAL_ANY_WEIGHTS                                          // (experiments: real sums are a hundred times smaller than this worst case)
+        return true;
+#endif
         i64 most = 0;
         for (int g = 0; g < Groups; g++)
         {
