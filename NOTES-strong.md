@@ -419,6 +419,27 @@ Even `n09`, by far the worst alone (10.588), makes the others better. One networ
 
 **Lessons from real searches** (`tree=200 teacher=16 every=8`): the positions are not those after random moves but ones that a search with 200 nodes has judged itself, exactly what the network is asked in a game. A little better than random moves: neighbours 6.345 instead of 6.396, search 10.740 instead of 10.773, the rest the same. The scores of the games on top of the lesson (`games=1`) bring nothing (6.393, 9.540, 10.966): the teachers know them already.
 
+**The exact mode's evaluation is a good fifth teacher** (`small=0.2 smallscale=0.95`): its network (88cdcfd) learned from 175 million other positions. Alone it is as good among neighbours as the best single networks here (6.74, 6.61 at 87% of its size), and far worse on new games (14.3). In the mixture it helps:
+
+| Teachers | Neighbours | First yardstick | New games | Index to `m7` |
+|---|---|---|---|---|
+| four families | 6.136 | 9.274 | 10.676 | +19 |
+| ... with 20% of the exact mode's evaluation | 5.98 | 8.95 | 10.74 | +30 |
+| what one pupil takes over (`L1`: 82 million positions, 3 epochs, 7.5 minutes) | 6.260 | 9.277 | 11.113 | +1 |
+| ... averaged with `m7` (`n24`) | 6.273 | 9.296 | 10.973 | +5 |
+
+(The best weights by the index: 0.26, 0.19, 0.16 and 0.18 for the four, 0.19 for the exact mode.) So far most of what the teachers know gets lost. How far the pupil stays from them on positions held back:
+
+| Pupil | Distance |
+|---|---|
+| 8 king areas, 512 neurons, rate 0.0007 | 0.000286 |
+| rate 0.0015 | 0.000309 |
+| rate 0.001, batches of 32768: 10% faster | 0.000286 |
+| **16 king areas** | 0.000286, twice the time |
+| **640 neurons** | 0.000280 |
+
+So neither more areas nor more neurons are what is missing.
+
 Ten positions out of the same search tree, compared with each other (`-DCHESSICAL_SAMPLES=10`, `CHESSICAL_TREE=100`), make no better yardstick.
 
 **Openings.** All games here start with 7 to 10 random moves, real ones don't. Does the network know ordinary openings less well? 558 games from sensible openings (`CHESSICAL_SANE=100`) against 699 from random ones, share of the spread among neighbours that `m5` explains:

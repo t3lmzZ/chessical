@@ -11,6 +11,8 @@
 //   follow=0  0.6: the score of a position of a game is averaged with those of the moves after it (0.4 of its own, 0.6 of the average that
 //             starts one move later). That comes 14% closer to the scores of very long searches, for nothing
 //   ensemble=<a.cbn,b.cbn,...>  networks whose average evaluation helps to train this one. With teacher they are the teacher. Without:
+//   small=0   0.12: with this weight the evaluation of the exact mode (its tables and its network, trained on other games) is one of the teachers,
+//             reduced to smallscale=0.87 of its size
 //   mix=0     this share of the score of a position comes from them: they are less exact, but not misled by the tactics of a single position
 //   extra=0   so many more positions per position of a game, after one or two random moves, that only they have judged
 //   branchtimes=1, furthertimes=1   how often the positions after a branch, and further on in it, are used
@@ -40,6 +42,7 @@
 //             positions cost next to nothing, and a network that starts from there needs far fewer games
 //   tree=0    with teacher: 300: the positions to imitate are not those after random moves, but ones that a search with 300 nodes from the game
 //             position has judged itself: exactly what the network is asked in a game. every=2: only from every second game position
+//   cache=<file>  the positions are written to this file, or read from it if it is there (32 bytes each): for several networks with the same lessons
 //   blend=0   the evaluation to imitate: this share of the small network's (that of the exact search), the rest from the network named in
 //             CHESSICAL_STRONG_NET. Two networks that learned from different games know more together than each of them
 //   games=1   with teacher: the scores of the games, too. The imitation then keeps the network from learning few games by heart
@@ -74,7 +77,7 @@ constexpr int H = Big::Hidden, A = Big::Areas, O = Big::Rows, G = Big::Groups, T
 #define TRAIN_SUB 2048
 #endif
 constexpr int SUB = TRAIN_SUB;                        // positions worked on at once
-static_assert(H % COLS == 0 && COLS % LANES == 0 && (A == 1 || A == 4 || A == 6 || A == 8));
+static_assert(H % COLS == 0 && COLS % LANES == 0 && (A == 1 || A == 4 || A == 6 || A == 8 || A == 16));
 typedef float Vf __attribute__((vector_size(64)));
 #define TRAIN_INLINE static inline __attribute__((always_inline))
 
@@ -82,16 +85,15 @@ typedef float Vf __attribute__((vector_size(64)));
 struct Position { u64 occupied; u8 pieces[16]; int16_t score; u8 result, own, other, rows[G]; };   // seen by the side to move; result 3: unknown, + 4: the next one comes from the same position, + 8: with the other side to move than after one move
 static_assert(sizeof(Position) == 32);
 static u8 g_area[64];
-static void initAreas()
+static int areaOf(int areas, int sq)           // the king's area, seen from its own end. 0: the outer files
 {
-    for (int sq = 0; sq < 64; sq++)
-    {
-        int f = sq & 7, r = sq >> 3; if (f > 3) f = 7 - f;
-        g_area[sq] = (u8)(A == 1 ? 0 : A == 4 ? (r == 0 ? (f < 2 ? 0 : 1) : r == 1 ? 2 : 3)
-                        : A == 6 ? (r == 0 ? std::max(0, f - 1) : std::min(r + 2, 5))
-                                 : (r == 0 ? std::max(0, f - 1) : r == 1 ? (f < 2 ? 3 : 4) : std::min(r + 3, 7)));       // 8 areas
-    }
+    int f = sq & 7, r = sq >> 3; if (f > 3) f = 7 - f;
+    return areas == 1 ? 0 : areas == 4 ? (r == 0 ? (f < 2 ? 0 : 1) : r == 1 ? 2 : 3)
+         : areas == 6 ? (r == 0 ? std::max(0, f - 1) : std::min(r + 2, 5))
+         : areas == 8 ? (r == 0 ? std::max(0, f - 1) : r == 1 ? (f < 2 ? 3 : 4) : std::min(r + 3, 7))
+         : (r < 2 ? 4 * r + f : 8 + 2 * (r < 4 ? r - 2 : r < 6 ? 2 : 3) + (f > 1));                                       // 16 areas
 }
+static void initAreas() { for (int sq = 0; sq < 64; sq++) g_area[sq] = (u8)areaOf(A, sq); }
 static Position positionOf(const Board& b, int score, int result)       // result: 0 .. 2 for white
 {
     Position p{};
@@ -131,7 +133,7 @@ static int staticEval(Board& b)
 }
 
 // several networks together: the average of their evaluations
-static std::vector<std::unique_ptr<Big::Weights>> g_ensemble;
+static std::vector<std::unique_ptr<Big::Weights>> g_ensemble; static double g_small = 0, g_smallScale = 0.87;
 static int ensembleEval(Board& b)
 {
     static thread_local std::vector<std::unique_ptr<Board::BigCache>> caches;
@@ -143,7 +145,10 @@ static int ensembleEval(Board& b)
         b.refreshBig(*caches[i]); sum += b.bigScore();
     }
     Big::current = &Big::network;
-    return sum / (int)g_ensemble.size();
+    if (g_small == 0) return sum / (int)g_ensemble.size();
+    static thread_local Board::NetCache small; if (!small.valid) Board::clearCache(small);
+    b.refreshNet(small);
+    return (int)std::lround((1 - g_small) * sum / (double)g_ensemble.size() + g_small * g_smallScale * b.signedScore());
 }
 
 // 'count' positions that a search of this many nodes judges, each with the opinion of the ensemble or of the present network
@@ -531,7 +536,7 @@ static bool saveFloat(const std::string& path)
 static bool loadFloat(const std::string& path)
 {
     FILE* f = std::fopen(path.c_str(), "rb"); if (!f) return false;
-    int head[4]; bool ok = std::fread(head, 4, 4, f) == 4 && head[0] == 0x31544C46 && head[1] % COLS == 0 && head[1] <= H && (head[2] == A || head[2] == 1 || head[2] == 4) && (head[3] == O || head[3] == 8);
+    int head[4]; bool ok = std::fread(head, 4, 4, f) == 4 && head[0] == 0x31544C46 && head[1] % COLS == 0 && head[1] <= H && (head[2] == A || head[2] == 1 || head[2] == 4 || head[2] == 6 || head[2] == 8) && (head[3] == O || head[3] == 8);
     if (!ok) { std::fclose(f); return false; }
     const int h = head[1], areas = head[2];
     std::vector<float> row((size_t)h);
@@ -544,9 +549,9 @@ static bool loadFloat(const std::string& path)
         static int oldArea; int from[A];
         for (int a = 0; a < A; a++)
         {
-            int votes[4] = {};
-            for (int sq = 0; sq < 64; sq++) if (g_area[sq] == a) { int file = sq & 7, r = sq >> 3; if (file > 3) file = 7 - file; votes[areas == 1 ? 0 : r == 0 ? (file < 2 ? 0 : 1) : r == 1 ? 2 : 3]++; }
-            from[a] = (int)(std::max_element(votes, votes + 4) - votes);
+            int votes[16] = {};
+            for (int sq = 0; sq < 64; sq++) if (g_area[sq] == a) votes[areaOf(areas, sq)]++;
+            from[a] = (int)(std::max_element(votes, votes + 16) - votes);
         }
         for (int old = 0; old < areas; old++)
             for (int r = 0; r < 768 && ok; r++)
@@ -612,8 +617,25 @@ int main(int argc, char** argv)
     if (const char* file = std::getenv("CHESSICAL_STRONG_NET")) if (!Big::load(file)) { std::printf("%s doesn't fit\n", file); return 1; }
 
     std::vector<Position> train, check;
-    g_blend = o.num("blend", 0);
-    readGames(o, train, check);
+    const std::string cache = o.str("cache");
+    g_blend = o.num("blend", 0); g_small = o.num("small", 0); g_smallScale = o.num("smallscale", 0.87);
+    if (FILE* f = cache.empty() ? nullptr : std::fopen(cache.c_str(), "rb"))
+    {
+        u64 n[2]; if (std::fread(n, 8, 2, f) != 2) return 1;
+        train.resize(n[0]); check.resize(n[1]);
+        if (std::fread(train.data(), sizeof(Position), n[0], f) != n[0] || std::fread(check.data(), sizeof(Position), n[1], f) != n[1]) { std::printf("%s is damaged\n", cache.c_str()); return 1; }
+        std::fclose(f); std::printf("%.2f M positions to train on, %.2f M to check, from %s\n", train.size() / 1e6, check.size() / 1e6, cache.c_str());
+    }
+    else
+    {
+        readGames(o, train, check);
+        if (!cache.empty())
+        {
+            f = std::fopen((cache + ".part").c_str(), "wb"); const u64 n[2] = { train.size(), check.size() };
+            const bool ok = f && std::fwrite(n, 8, 2, f) == 2 && std::fwrite(train.data(), sizeof(Position), n[0], f) == n[0] && std::fwrite(check.data(), sizeof(Position), n[1], f) == n[1];
+            if (!f || std::fclose(f) != 0 || !ok || std::rename((cache + ".part").c_str(), cache.c_str())) std::printf("can't write %s\n", cache.c_str());
+        }
+    }
     if (train.size() < 100000) { std::printf("too few positions\n"); return 1; }
     auto lossOfResults = [&](double k) { double e = 0; i64 n = 0; for (size_t i = 0; i < train.size(); i += 1 + train.size() / 400000) if ((train[i].result & 3) != 3) { const double p = 1 / (1 + std::exp(-train[i].score / k)) - train[i].result * 0.5; e += p * p; n++; } return n ? e / n : 0; };
     double k = o.num("k", 0);
