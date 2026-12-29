@@ -7,7 +7,8 @@ State of the branch, results so far and the next step. Everything here was measu
 - **+189 Elo (+164 to +216) against 2.0 with clocks** (28 December, evening): 600 games at 3 s + 30 ms, balanced random openings with both colors, 1 thread, both engines built with profile-guided optimization, nothing else running. No game was lost on time. The same match gave +163 (+137 to +190) with the network of that morning and +118 (+94 to +144) the day before. (The 2.0 it played against has the AVX2 switch below, otherwise it would have been 11% slower with this compiler.)
 - The network now has **512 neurons**. With enough training it beats the best one with 256 neurons with clocks, too: +26 Elo (+8 to +44), 1000 games at 3 s + 30 ms. The source file grows to 2 MB.
 - Games between two versions of the same engine usually show more than games against other engines. The rating against others is for the user's PC.
-- The search is unchanged and exact: `verify 5 3 0` has 0 mismatches, the self-checking build finds no difference in 3.1 million comparisons, and all four CPU levels search the same nodes (1 thread, 64 MB hash: `bench 7 all` = 30,849,990, `bench 8` = 25,337,324).
+- 29 December: a network from 175 million positions, **+16 Elo (+2 to +30)** at equal depth against the one measured above (1800 games).
+- The search is unchanged and exact: `verify 6 3 0` with 4 threads and `verify 5 3 0` with 1 thread have 0 mismatches, the self-checking build finds no difference in 3.1 million comparisons, and all four CPU levels search the same nodes (1 thread, 64 MB hash: `bench 7 all` = 30,616,547, `bench 8` = 23,455,608).
 - The training goes on until about 1 January.
 
 ## Changes in the engine
@@ -53,6 +54,9 @@ Later findings:
 - **28 December, evening**: every four hours a new 512-neuron network for the generator, trained from the last 110 million positions and only used if a match doesn't show it to be weaker. Longer training pays off for 512 neurons (+19, +1 to +38, from the same data), but no longer for 256.
 - Tried without gain: other weights for the results (0.75, 0.93) or for the side positions, eight king areas (+14 at equal depth, but 8% slower), the average of several networks.
 
+- **29 December**: training only on the last 110 million positions had stalled: four rounds brought +13 (-1 to +27) together. With all 175 million good positions the network is +16 Elo (+3 to +30) better at once. So the amount of data limits now, and the generator plays with 3600 nodes per move again to deliver more of it.
+- Tried without gain: limits of 250 and 200 for 512 neurons (-11 and -29 at equal depth, 7% and 13% faster), eight king areas for 512 neurons (+7, -7 to +20, about 2% slower).
+
 How networks are compared without games: the errors on 160,000 positions searched with 50,000 nodes each. A change of 0.001 on game positions is worth about 50 Elo, and 0.001 on positions taken from the tree of the exact search about 32 Elo. This reproduces all matches so far.
 
 ## Tried and not used
@@ -61,6 +65,7 @@ How networks are compared without games: the errors on 160,000 positions searche
 - Killer moves before captures at the leaves when the side is ahead: 40 to 200% slower.
 - Captures of defended pieces by more valuable ones behind the killer moves at the leaves: 0.4% faster at best. With a full exchange evaluation 5% slower.
 - A network in two parts, a small one with a wide limit and a large one with a narrow limit, so that the first decides most moves: 7 to 13 Elo weaker by its errors, about as much as it could save in time.
+- Using exact results of earlier moves of the game again. That is exact for positions from which no line leads back to a position of the game (a pawn has moved or a piece was captured since the root), and all 205 test scores were equal. But the first iterations cost so little that nothing was gained: 1.3% fewer nodes, no measurable time.
 - Special rules for drawn endgames: only about 2% of the training games end drawn although the engine sees a clear advantage, and most of those are hard but won.
 
 ## Next step
