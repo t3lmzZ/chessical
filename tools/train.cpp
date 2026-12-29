@@ -410,17 +410,6 @@ static inline void expand(const Position& p, int i, float lambda)
     g_goesOn[i] = (p.result >> 2) & 1; g_side[i] = p.result & 8 ? -1.0f : 1.0f;
 }
 
-// the sides of all positions (position * 2 + side) by the area of their king, and for every row of that area those that have this piece on this square
-static std::vector<uint16_t> g_sides[A], g_users[A]; static u32 g_first[A][769];
-static void sortSides(int a, int n)
-{
-    auto& list = g_sides[a]; list.clear(); u32* const first = g_first[a]; std::memset(first, 0, sizeof g_first[a]);
-    for (int e = 0; e < 2 * n; e++) if (g_king[e] == a) { list.push_back((uint16_t)e); for (int c = 0; c < g_count[e]; c++) first[g_rows[e][c] + 1]++; }
-    for (int r = 0; r < 768; r++) first[r + 1] += first[r];
-    u32 at[768]; std::memcpy(at, first, sizeof at); g_users[a].resize(first[768]);
-    for (const int e : list) for (int c = 0; c < g_count[e]; c++) g_users[a][at[g_rows[e][c]]++] = (uint16_t)e;
-}
-
 // ---- the hot part, for the CPU's widest vectors
 #pragma GCC push_options
 #pragma GCC reset_options
@@ -437,10 +426,10 @@ static void forward(Slice& s, int n)
 {
     constexpr int R = COLS / LANES;
     std::memset(s.part, 0, sizeof s.part);
-    (void)n;
     for (int a = 0; a < A; a++)
-        for (const int e : g_sides[a])
+        for (int e = 0; e < 2 * n; e++)
         {
+            if (g_king[e] != a) continue;
             Vf v[R];
             for (int j = 0; j < R; j++) v[j] = load(s.bias + j * LANES);
             const float* const rows = s.rows[a][0];
@@ -463,11 +452,10 @@ static void forward(Slice& s, int n)
 static void backward(Slice& s, int n)
 {
     constexpr int R = COLS / LANES;
-    (void)n;
     for (int a = 0; a < A; a++)
-    {
-        for (const int e : g_sides[a])
+        for (int e = 0; e < 2 * n; e++)
         {
+            if (g_king[e] != a) continue;
             const Vf error = all(g_error[e >> 1]), zero{}, one = all(1);
             alignas(64) float w[COLS]; std::memcpy(w, s.out[g_set[e >> 1][0]][e & 1], sizeof w);
             for (int q = 1; q < G; q++) { const float* const r = s.out[g_set[e >> 1][q]][e & 1]; for (int j = 0; j < R; j++) store(w + j * LANES, load(w + j * LANES) + load(r + j * LANES)); }
@@ -481,19 +469,11 @@ static void backward(Slice& s, int n)
                 const Vf d = error * load(w + j * LANES) * (x + x);
                 g[j] = (v > zero) & (v < one) ? d : zero;
                 store(s.biasG + j * LANES, load(s.biasG + j * LANES) + g[j]);
-                store(s.neurons[e] + j * LANES, g[j]);           // (the neurons aren't needed any more)
             }
+            //(gathering these sums row by row, so that each is read and written once, was 9% slower)
+            float* const rows = s.grad[a][0];
+            for (int c = 0; c < g_count[e]; c++) { float* const r = rows + (size_t)g_rows[e][c] * COLS; for (int j = 0; j < R; j++) store(r + j * LANES, load(r + j * LANES) + g[j]); }
         }
-        //row by row, so that each is read and written only once
-        for (int r = 0; r < 768; r++)
-        {
-            const u32 from = g_first[a][r], to = g_first[a][r + 1]; if (from == to) continue;
-            float* const row = s.grad[a][r]; Vf v[R];
-            for (int j = 0; j < R; j++) v[j] = load(row + j * LANES);
-            for (u32 k = from; k < to; k++) { const float* const g = s.neurons[g_users[a][k]]; for (int j = 0; j < R; j++) v[j] += load(g + j * LANES); }
-            for (int j = 0; j < R; j++) store(row + j * LANES, v[j]);
-        }
-    }
 }
 
 TRAIN_INLINE Vf inverseRoot(Vf v)
@@ -695,7 +675,6 @@ int main(int argc, char** argv)
         for (i64 c = 0; c < checks; c++)
         {
             for (int i = SUB * t / T; i < SUB * (t + 1) / T; i++) expand(check[(size_t)(c * SUB + i)], i, lambda);
-            g_barrier.wait(); for (int a = t; a < A; a += T) sortSides(a, SUB);
             g_barrier.wait(); forward(s, SUB);
             g_barrier.wait(); errors(t, SUB, false);
             g_barrier.wait();
@@ -728,8 +707,7 @@ int main(int argc, char** argv)
                 const auto [a, off] = orders[epoch];
                 auto at = [&](i64 i) { return (size_t)(((unsigned __int128)(u64)(i / B) * (u64)a + (u64)off) % (u64)blocks * (u64)B + (u64)(i % B)); };
                 for (int i = SUB * t / T; i < SUB * (t + 1) / T; i++) { __builtin_prefetch(&train[at(k0 + i + 24)]); expand(train[at((k0 + i) % n)], i, lambda); }
-                g_barrier.wait(); for (int a = t; a < A; a += T) sortSides(a, SUB);
-                g_barrier.wait(); forward(s, SUB);
+                    g_barrier.wait(); forward(s, SUB);
                 g_barrier.wait(); errors(t, SUB, true);
                 g_barrier.wait(); backward(s, SUB);
                 if (t == 0) for (int i = 0; i < SUB; i++) for (int q = 0; q < G; q++) g_outBiasG[g_set[i][q]] += g_error[i];
