@@ -351,7 +351,7 @@ Training games now judge five alternatives at 30% of the positions (`CHESSICAL_S
 
 The index 56 x neighbours + 21 x new games promised +16 for `m5` against `m2`, the match said +21 (+15 to +27).
 
-Without a network's opinion the spread among neighbours is 10.96, so the networks explain only a third of it. The scores themselves: 900 nodes are off by 2.33, 1800 by 1.70, 5000 by 1.06 (against 20,000). That is little beside the network's 7, so from 01:48 on 29 December the alternatives are searched with 900 nodes, at 45% of the positions.
+Without a network's opinion the spread among neighbours is 10.96, so the networks explain only a third of it. The scores themselves: 900 nodes are off by 2.33, 1800 by 1.70, 5000 by 1.06 (against 20,000). That is little beside the network's 7, so from 01:48 on 29 December the alternatives are searched with 900 nodes, at 45% of the positions. The same machine time teaches as much either way (a network from each, trained on from `m4`: neighbours 6.957 and 6.980, index +8.4 and +8.5).
 
 **Openings.** All games here start with 7 to 10 random moves, real ones don't. Does the network know ordinary openings less well? 558 games from sensible openings (`CHESSICAL_SANE=100`) against 699 from random ones, share of the spread among neighbours that `m5` explains:
 
