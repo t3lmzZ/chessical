@@ -557,7 +557,7 @@ inline u64 GetRookTargets(u64 occupation, int sq)
 {
     u64 piece = 1ULL << sq, blocker = occupation & ~piece, below = piece - 1;
     u64 h = 0xFFULL << (sq & 56), v = 0x0101010101010101ULL << (sq & 7);
-    return GenLine(h, blocker & h, below) | GenLine(v, blocker & v, below);
+    return (GenLine(h, blocker & h, below) | GenLine(v, blocker & v, below)) & ~piece;       // (without its own square: strong mode asks who is defended)
 }
 #endif
 inline u64 GetQueenTargets(u64 occupation, int sq) { return GetBishopTargets(occupation, sq) | GetRookTargets(occupation, sq); }
@@ -586,7 +586,7 @@ static void initBitboards()
         }
         orth = (0xFFULL << (sq & 56)) | (0x0101010101010101ULL << (sq & 7));
         KingTargets[sq] = king; KnightTargets[sq] = knight;
-        Diagonals[sq] = diag; AntiDiagonals[sq] = anti;
+        Diagonals[sq] = diag & ~(1ULL << sq); AntiDiagonals[sq] = anti & ~(1ULL << sq);          // (a piece doesn't attack its own square)
         DiagonalMask[sq] = (diag | anti) & ~(1ULL << sq);
         OrthogonalMask[sq] = orth & ~(1ULL << sq);
     }

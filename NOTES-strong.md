@@ -6,7 +6,8 @@ The selective search (UCI option `Search` = `Strong`), its measurements and what
 
 - `Exact` is still the default and unchanged: same `bench` node counts as the network branch, `verify 5 3 0` with 0 mismatches.
 - The self-checking build (`-DCHESSICAL_CHECK`) covers strong mode: evaluations, hash keys, legality, check flags and evasions without a difference on 8 positions.
-- **The embedded network is `m5` now: +21 Elo (+15 to +27) against `m2`**, 7722 games at equal nodes, from two hours of training games of a new kind (see "What counts is telling neighbours apart"). `m2` was +2 (-4 to +8) against `m1`.
+- **The embedded network is `m6` now**, with 8 king areas: an average of five networks from 100 million positions. Another average of the same family (`b3`, hardly different on every yardstick) was **+37 Elo (+32 to +43) against `m5`**, 8566 games at equal nodes.
+- `m5` was +21 (+15 to +27) against `m2`, from two hours of training games of a new kind (see "What counts is telling neighbours apart"), and `m2` +2 (-4 to +8) against `m1`.
 - Strong mode has its own network (`m1` on 28 December): 512 neurons with 4 king areas as before, but output weights that depend on **who attacks whom** (see there). **+35 Elo (+29 to +41) at equal nodes** (`j1`, 7820 games) against `i3`. It costs 10 to 12% time; with clocks (1 s + 10 ms) `j2` is +17 (+3 to +31), 800 games.
 - `m1` is the **average of two networks** that learned from different shares of the games: **+24 Elo (+18 to +31)** against `j2`, 6088 games at equal nodes, and no slower.
 - The numbers in the code are the second set from the tuning (28 December, the average over pairs 72,000 to 80,000): **+43 Elo (+29 to +58) at 3 s + 30 ms, +19 (+7 to +32) at 0.6 s + 6 ms** against the first set, which was +61 and +67 against the ones before.
@@ -196,6 +197,12 @@ What else tells how uncertain the evaluation is? With the pieces taken into acco
 
 **Judging moves instead of playing games** (`selfplay judge`): several sets of numbers choose a move in the same positions, and a search ten times as long tells what the moves are worth. In 25,000 positions half the nodes cost 0.0053 of the chance to win per move, 1.5 times the nodes gained 0.0023. But six sets moved at random (-108 Elo on average in games) lost only 0.0022, the first tuned set (about -35 Elo) 0.0032. So it doesn't measure playing strength well enough for tuning, and per second it is no more precise than games. Even identical numbers choose another move in 34% of the positions (3000 nodes, another key in the hash table).
 
+### A bug on CPUs without a fast PEXT (found and corrected on 29 December)
+
+Three of the four CPU levels (x86-64, v2, v3) searched other nodes than v3+pext: 1,697,280 instead of 1,284,548 (`bench 13 all`). Without PEXT the attacks of bishops, rooks and queens contained **the square of the piece itself**. For moves that makes no difference, so the exact search was right, but strong mode asks which pieces are attacked and not defended: there such a piece seemed to defend itself, and the network got the wrong rows of output weights. This would have hit AMD processors before Zen 3. It was there since attack maps came into strong mode (20ff68f, 28 December) and nothing of it was ever released. The self-check couldn't see it, it runs on the PEXT level only.
+
+All four levels search the same nodes again, in both modes. **To be repeated for every release:** `--arch=x86-64`, `x86-64-v2`, `x86-64-v3`, `x86-64-v3+pext` with the same `bench`.
+
 ### clang makes a faster engine than g++
 
 Same source, same nodes: strong mode takes 11% less time with clang 18 than with g++ 13, the exact mode 7% less. The usual options (inlining, link-time optimization, tuning for one CPU, no hardening) change nothing. All four CPU levels build with clang now and search the same nodes. To be compared on Windows (MSYS2 has a clang package). A profile-guided build brings nothing with either compiler (clang tried on 28 December with a profile runtime of its own: 1.96 against 1.93 s).
@@ -368,7 +375,19 @@ Without a network's opinion the spread among neighbours is 10.96, so the network
 | ... both, all games since the first engine (100 million positions) | **6.479** | **9.719** | 11.126 | 10.985 | **+33** |
 | ... differences ten times, only the new games | 6.404 | 10.489 | 11.672 | 11.264 | +26 |
 
-`apart`: the error of a group of neighbours has two parts, what all of them have in common and the differences. Both counted the same so far, but the search lives on the differences. The trainer now keeps the positions after different moves of the same one together and gives each part its own weight. Averaged with the start and with each other, these networks reach +35.
+`apart`: the error of a group of neighbours has two parts, what all of them have in common and the differences. Both counted the same so far, but the search lives on the differences. The trainer now keeps the positions after different moves of the same one together and gives each part its own weight.
+
+**The matches didn't confirm it.** 3000 nodes per move, each against the same network without the change:
+
+| Change | Games | Elo | Neighbours | First yardstick | New games |
+|---|---|---|---|---|---|
+| differences ten times, new games only | 11,529 | **-25 (-30 to -20)** | 6.404 instead of 6.706 | 10.489 / 9.945 | 11.672 / 10.971 |
+| differences four times, all games | 8,271 | +1 (-5 to +6) | 6.479 instead of 6.733 | 9.719 / 9.653 | 11.126 / 11.049 |
+| ... and moves answered by a capture count, with the first quiet position after it (`resolve=1`) | 8,142 | +4 (-2 to +10) | 6.478 | 9.757 | 11.212 |
+
+So telling neighbours apart isn't everything: errors that all neighbours share cost as much. What did help: the new games, 8 king areas, `even=1`, and averaging. New index from 12 matches: 36 x neighbours + 24 x first yardstick + 31 x new games. With it all averages of today's networks are within 2 Elo of each other: with these games nothing more can be had, the next step needs more of them.
+
+Ten positions out of the same search tree, compared with each other (`-DCHESSICAL_SAMPLES=10`, `CHESSICAL_TREE=100`), make no better yardstick.
 
 **Openings.** All games here start with 7 to 10 random moves, real ones don't. Does the network know ordinary openings less well? 558 games from sensible openings (`CHESSICAL_SANE=100`) against 699 from random ones, share of the spread among neighbours that `m5` explains:
 
