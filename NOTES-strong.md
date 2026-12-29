@@ -6,7 +6,8 @@ The selective search (UCI option `Search` = `Strong`), its measurements and what
 
 - `Exact` is still the default and unchanged: same `bench` node counts as the network branch, `verify 5 3 0` with 0 mismatches.
 - The self-checking build (`-DCHESSICAL_CHECK`) covers strong mode: evaluations, hash keys, legality, check flags and evasions without a difference on 8 positions.
-- Strong mode has its own network (`m1`, embedded): 512 neurons with 4 king areas as before, but output weights that depend on **who attacks whom** (see there). **+35 Elo (+29 to +41) at equal nodes** (`j1`, 7820 games) against `i3`. It costs 10 to 12% time; with clocks (1 s + 10 ms) `j2` is +17 (+3 to +31), 800 games.
+- **The embedded network is `m5` now: +21 Elo (+15 to +27) against `m2`**, 7722 games at equal nodes, from two hours of training games of a new kind (see "What counts is telling neighbours apart"). `m2` was +2 (-4 to +8) against `m1`.
+- Strong mode has its own network (`m1` on 28 December): 512 neurons with 4 king areas as before, but output weights that depend on **who attacks whom** (see there). **+35 Elo (+29 to +41) at equal nodes** (`j1`, 7820 games) against `i3`. It costs 10 to 12% time; with clocks (1 s + 10 ms) `j2` is +17 (+3 to +31), 800 games.
 - `m1` is the **average of two networks** that learned from different shares of the games: **+24 Elo (+18 to +31)** against `j2`, 6088 games at equal nodes, and no slower.
 - The numbers in the code are the second set from the tuning (28 December, the average over pairs 72,000 to 80,000): **+43 Elo (+29 to +58) at 3 s + 30 ms, +19 (+7 to +32) at 0.6 s + 6 ms** against the first set, which was +61 and +67 against the ones before.
 - **Against version 2.0 (2715 on the CCRL Blitz scale): 277 wins, 15 draws, 8 losses**, 2 s + 20 ms, +505 Elo (+443 to +599). Such a large difference says little about the CCRL scale: it still has to be measured against engines around 3000.
@@ -339,6 +340,18 @@ So 0.001 on the second one is worth about 50 Elo. It also ranks the training rec
 **What counts is telling neighbours apart.** A network that learned from the new games alone (`k1`) predicts the results of 3.8 million unseen positions better than `m2` (squared error 0.07786 against 0.07849), and lost by **-16 Elo (-21 to -10)**. A search compares positions that differ by a move or two. So another yardstick: 10,000 positions of held-back games, the positions after the five moves that look best and one more, 20,000 nodes each, and the error of the *differences* between them. It explains ten matches better than any other single number (67 Elo per 0.001), among them that one.
 
 Training games now judge five alternatives at 30% of the positions (`CHESSICAL_SIBLINGS=5`). Ten minutes of such games taught more than 25 minutes of the usual ones: error among neighbours 7.065 instead of 7.104, on the first yardstick 9.83 and 9.81, on positions of the search 12.20 and 12.37 (each averaged with the start). `train together=0.5`: half of what the network misjudges in all neighbours alike is taken out of their scores, which helps a little more. `m4` = `m2` and two networks trained on from it with these games, averaged: better on every yardstick.
+
+`m5` = `m4` and three networks trained on from it (10.8 million positions of the new kind alone; with all newer games; with all games), averaged:
+
+| Network | Neighbours | First yardstick | New games | Positions of the search |
+|---|---|---|---|---|
+| `m2` | 7.024 | 9.708 | 12.025 | 12.360 |
+| `m4` | 7.018 | 9.676 | 11.715 | 12.104 |
+| `m5` | **6.964** | 9.670 | 11.422 | 11.823 |
+
+The index 56 x neighbours + 21 x new games promised +16 for `m5` against `m2`, the match said +21 (+15 to +27).
+
+Without a network's opinion the spread among neighbours is 10.96, so the networks explain only a third of it. The scores themselves: 900 nodes are off by 2.33, 1800 by 1.70, 5000 by 1.06 (against 20,000). That is little beside the network's 7, so from 01:48 on 29 December the alternatives are searched with 900 nodes, at 45% of the positions.
 
 **Which yardstick is right?** A third kind (`selfplay expand` with `CHESSICAL_TREE=100`): 50,000 positions that the search itself has judged, from held-back games, then searched with 40,000 nodes. Nine matches between networks against all yardsticks:
 
