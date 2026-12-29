@@ -3748,12 +3748,13 @@ private:
         return std::popcount(positions[ply].White | positions[ply].Black) <= 6 ? endgame(positions[ply], value) : value;
     }
     //What the network doesn't know about the last pieces: how a bare king is mated (it has to be driven to the edge, by bishop and
-    //knight into a corner of the bishop's color), and that rook pawns don't win against a king in front of them unless a bishop
-    //attacks the last square. 'value' and the result are seen by the side to move
+    //knight into a corner of the bishop's color), that one bishop or knight or two knights win nothing, and that rook pawns don't win
+    //against a king in front of them unless a bishop attacks the last square. 'value' and the result are seen by the side to move
     static int endgame(const Board& b, int value)
     {
         constexpr u64 LIGHT = 0x55AA55AA55AA55AAULL, FILE_A = 0x0101010101010101ULL;
         const auto apart = [](int x, int y) { return std::max(std::abs((x & 7) - (y & 7)), std::abs((x >> 3) - (y >> 3))); };
+        bool drawn = false;                             // the side that is better can't win
         for (int s = 0; s < 2; s++)
         {
             const u64 own = b.BB[s], pawns = own & b.Pawns, bishops = own & b.Bishops, knights = own & b.Knights, major = own & (b.Rooks | b.Queens);
@@ -3767,14 +3768,15 @@ private:
                 if (bishops && knights) return sign * (900 + 80 * std::abs(bishops & LIGHT ? rank - file : 7 - rank - file) + 20 * (7 - apart(king, other)));
                 nothing = std::popcount(knights) <= 2;
             }
+            else if (!pawns && !major) nothing = std::popcount(bishops | knights) <= 1 || (!bishops && std::popcount(knights) == 2);        // whatever the other side has
             else if (pawns && !major && !knights && (!(pawns & ~FILE_A) || !(pawns & ~(FILE_A << 7))))
             {
                 const int last = (pawns & FILE_A ? 0 : 7) + (s == 0 ? 56 : 0);
                 nothing = !(bishops & ((LIGHT >> last) & 1 ? LIGHT : ~LIGHT)) && apart(other, last) <= 1;
             }
-            if (nothing && sign * value > 0) return value / 32;
+            drawn = drawn || (nothing && sign * value > 0);
         }
-        return value;
+        return drawn ? value / 32 : value;
     }
 
     static void fillReductions(u8 (*r)[64])
