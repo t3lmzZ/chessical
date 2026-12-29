@@ -43,6 +43,8 @@
 // The environment variable CHESSICAL_SIBLINGS=6: every branch becomes 6 of them, the positions after the 5 moves that look best at depth 1 and one
 // more. With expand: another yardstick (games train holds back) - a search compares positions like these, so what counts is how well the
 // network tells them apart.
+// The environment variable CHESSICAL_SANE=50: so many % of the games start with 8 to 13 sensible moves instead of 7 to 10 random ones: any move that a
+// search with 60 nodes finds at most about 40 centipawns worse than the best one. That is closer to the openings people play.
 // The environment variable CHESSICAL_LOOSE=100: the moves of the game are chosen by another search with only 100 nodes, the scores come from the
 // usual one. Such games get into more kinds of positions, like the search itself.
 //
@@ -61,6 +63,7 @@
 #endif
 #include "../chessical.cpp"
 #undef main
+#include <array>
 #include <filesystem>
 #include <random>
 #ifndef _WIN32
@@ -176,7 +179,7 @@ static i64 threadTime()
     timespec t; clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t); return (i64)t.tv_sec * 1000000000 + t.tv_nsec;
 #endif
 }
-static double g_timeShare = 0; static int g_tree = 0; static i64 g_loose = 0; static int g_siblings = 0;
+static double g_timeShare = 0; static int g_tree = 0; static i64 g_loose = 0; static int g_siblings = 0, g_sane = 0;
 static i64 used(i64 nodes, i64 start) { return g_timeShare == 0 ? nodes : (i64)std::exp((1 - g_timeShare) * std::log((double)nodes) + g_timeShare * std::log(std::max(1.0, (double)(threadTime() - start) / NODE_TIME))); }
 
 struct Player
@@ -284,6 +287,33 @@ static std::vector<Move> randomOpening(std::mt19937_64& rng)
         if ((int)moves.size() == random) return moves;
     }
 }
+//an opening of sensible moves, chosen by 'player'
+static std::vector<Move> saneOpening(Player& player, std::mt19937_64& rng)
+{
+    while (true)
+    {
+        Board b; boardFromFen(STARTING_POS_FEN, b);
+        std::vector<Move> moves; Move list[256];
+        const int count = 8 + (int)(rng() % 6);
+        for (int i = 0; i < count; i++)
+        {
+            const int n = legalMoves(b, list);
+            if (!n) break;
+            std::vector<std::pair<int, Move>> good; int top = -Ev::CheckmateScore;
+            for (int k = 0; k < n; k++)
+            {
+                Board x; x.play(b, list[k]); player.none.clear(); player.none.add(x.ZobristHash);
+                Move best; const int v = legalMoves(x, std::array<Move, 256>().data()) ? -player.search(x, player.none, 0, 60, best, true) : -Ev::CheckmateScore;
+                good.push_back({ v, list[k] }); top = std::max(top, v);
+            }
+            const int margin = 15 + (int)(rng() % 40);
+            std::erase_if(good, [&](auto& g) { return g.first < top - margin; });
+            moves.push_back(good[rng() % good.size()].second);
+            Board x; x.play(b, moves.back()); b = x;
+        }
+        if ((int)moves.size() == count) return moves;
+    }
+}
 // Plays a game and writes it down. The result: 0 black wins, 1 draw, 2 white wins; -1: the random moves have already decided it.
 // 'white' and 'black' may be the same player
 static int playGame(Player& white, Player& black, const std::vector<Move>& opening, bool anyOpening, const Settings& o, std::mt19937_64& rng, std::vector<u8>& out)
@@ -378,12 +408,12 @@ static void work(FILE* file, std::mutex& mu, int id, const Settings& o, Tuner* t
         {
             a.numbers = match[0]; b.numbers = match[1];
             std::vector<Move> opening; int first;
-            do { opening = randomOpening(rng); first = id & 1 ? playGame(a, b, opening, false, now, rng, out) : playGame(b, a, opening, false, now, rng, out); } while (first < 0);
+            do { opening = (int)(rng() % 100) < g_sane ? saneOpening(a, rng) : randomOpening(rng); first = id & 1 ? playGame(a, b, opening, false, now, rng, out) : playGame(b, a, opening, false, now, rng, out); } while (first < 0);
             const int second = id & 1 ? playGame(b, a, opening, true, now, rng, out) : playGame(a, b, opening, true, now, rng, out);
             std::lock_guard<std::mutex> lock(mu);
             g_pairs[id & 1 ? first + 2 - second : second + 2 - first]++;
         }
-        else if (!tuner) playGame(a, a, randomOpening(rng), false, now, rng, out);
+        else if (!tuner) playGame(a, a, (int)(rng() % 100) < g_sane ? saneOpening(a, rng) : randomOpening(rng), false, now, rng, out);
 #ifdef CHESSICAL_TUNE
         else
         {
@@ -475,7 +505,7 @@ static void expand(const std::vector<u8>& bytes, const std::vector<size_t>& game
         for (size_t g = block; g < std::min(games.size(), block + 16); g++)
         {
             const size_t p = games[g]; const int count = u16(p), random = bytes[p + 3], old = u16(p + 4);
-            if (deepen || g_tree > 0 || g_siblings > 0)
+            if ((deepen || g_tree > 0 || g_siblings > 0) && !std::getenv("CHESSICAL_ALL"))          // (CHESSICAL_ALL: every game, for files no network learns from)
             {
                 u64 name = 0; for (int i = 0; i < std::min(count, 12); i++) name = (name ^ (u64)u16(p + 8 + 4 * (size_t)i)) * 0x9E3779B97F4A7C15ULL + 1;
                 if ((name >> 58 != 0) != rescore) continue;              // (the same rule as in train.cpp)
@@ -636,6 +666,7 @@ int main(int argc, char** argv)
     if (const char* tree = std::getenv("CHESSICAL_TREE")) g_tree = std::atoi(tree);
     if (const char* loose = std::getenv("CHESSICAL_LOOSE")) g_loose = std::atoll(loose);
     if (const char* siblings = std::getenv("CHESSICAL_SIBLINGS")) g_siblings = std::atoi(siblings);
+    if (const char* sane = std::getenv("CHESSICAL_SANE")) g_sane = std::atoi(sane);
     initBitboards(); initZobrist();
     bool network = Ev::readNetwork(CHESSICAL_NETWORK); const char* strongFile = nullptr;
 #ifdef CHESSICAL_NETFILE

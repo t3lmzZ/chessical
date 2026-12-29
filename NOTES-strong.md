@@ -353,6 +353,15 @@ The index 56 x neighbours + 21 x new games promised +16 for `m5` against `m2`, t
 
 Without a network's opinion the spread among neighbours is 10.96, so the networks explain only a third of it. The scores themselves: 900 nodes are off by 2.33, 1800 by 1.70, 5000 by 1.06 (against 20,000). That is little beside the network's 7, so from 01:48 on 29 December the alternatives are searched with 900 nodes, at 45% of the positions.
 
+**Openings.** All games here start with 7 to 10 random moves, real ones don't. Does the network know ordinary openings less well? 558 games from sensible openings (`CHESSICAL_SANE=100`) against 699 from random ones, share of the spread among neighbours that `m5` explains:
+
+| Pieces | 31-32 | 27-30 | 21-26 | 13-20 | 2-12 |
+|---|---|---|---|---|---|
+| sensible openings | 59% | 58% | 51% | 36% | 23% |
+| random openings | 58% | 56% | 44% | 34% | 23% |
+
+No difference. But in endgames the network tells moves apart badly.
+
 **Which yardstick is right?** A third kind (`selfplay expand` with `CHESSICAL_TREE=100`): 50,000 positions that the search itself has judged, from held-back games, then searched with 40,000 nodes. Nine matches between networks against all yardsticks:
 
 - The best single one is the **first**, the games of the first engine: 94 Elo per 0.001 (positions of games). Together with the positions of the search: 68 and 13 Elo per 0.001 fit all nine matches.
