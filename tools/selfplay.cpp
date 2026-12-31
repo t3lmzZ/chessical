@@ -173,8 +173,14 @@ constexpr i64 NODE_TIME = 380;                      // nanoseconds
 static i64 threadTime()
 {
 #ifdef _WIN32
-    FILETIME created, ended, kernel, user; GetThreadTimes(GetCurrentThread(), &created, &ended, &kernel, &user);
-    return 100 * (((i64)user.dwHighDateTime << 32 | user.dwLowDateTime) + ((i64)kernel.dwHighDateTime << 32 | kernel.dwLowDateTime));
+    //(GetThreadTimes only advances with the clock interrupt, every 15.6 ms: longer than most searches. The cycles are exact)
+    static const double perNanosecond = []
+    {
+        LARGE_INTEGER f, a, b; ULONG64 c, d; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&a); QueryThreadCycleTime(GetCurrentThread(), &c);
+        do QueryPerformanceCounter(&b); while ((b.QuadPart - a.QuadPart) * 20 < f.QuadPart);           // 50 ms
+        QueryThreadCycleTime(GetCurrentThread(), &d); return (double)(d - c) * (double)f.QuadPart / (double)(b.QuadPart - a.QuadPart) / 1e9;
+    }();
+    ULONG64 now; QueryThreadCycleTime(GetCurrentThread(), &now); return (i64)((double)now / perNanosecond);
 #else
     timespec t; clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t); return (i64)t.tv_sec * 1000000000 + t.tv_nsec;
 #endif
