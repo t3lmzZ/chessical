@@ -1231,12 +1231,12 @@ struct Board
             check[s] = (int)((KnightTargets[k] & me.knight & safe) != 0) + (int)((GetBishopTargets(occ, k) & me.diag & safe) != 0) + (int)((GetRookTargets(occ, k) & me.orth & safe) != 0);
             ring[s] = std::min(3, std::popcount((KingTargets[k] | king) & me.all & ~(you.pawn | you.knight | you.diag | you.orth)));
             //the squares behind the other side's pawns, also on the files beside them: from there a pawn isn't passed
-            u64 f = Pawns & theirs, blocked = occ | you.all, far, free;
+            u64 f = Pawns & theirs, blocked = occ | you.all, ahead, free;
             if (s == 0) { f |= f >> 8; f |= f >> 16; f |= f >> 32; f >>= 8; } else { f |= f << 8; f |= f << 16; f |= f << 32; f <<= 8; }
             const u64 pass = Pawns & own & ~(f | ((f & 0xFEFEFEFEFEFEFEFEULL) >> 1) | ((f & 0x7F7F7F7F7F7F7F7FULL) << 1));
-            if (s == 0) { far = pass & 0xFFFFFFFF00000000ULL; blocked |= blocked >> 8; blocked |= blocked >> 16; blocked |= blocked >> 32; free = (far << 8) & ~blocked; }
-            else { far = pass & 0x00000000FFFFFFFFULL; blocked |= blocked << 8; blocked |= blocked << 16; blocked |= blocked << 32; free = (far >> 8) & ~blocked; }
-            passed[s] = free ? 3 : far ? 2 : pass ? 1 : 0;
+            if (s == 0) { ahead = pass & 0xFFFFFFFF00000000ULL; blocked |= blocked >> 8; blocked |= blocked >> 16; blocked |= blocked >> 32; free = (ahead << 8) & ~blocked; }
+            else { ahead = pass & 0x00000000FFFFFFFFULL; blocked |= blocked << 8; blocked |= blocked << 16; blocked |= blocked << 32; free = (ahead >> 8) & ~blocked; }
+            passed[s] = free ? 3 : ahead ? 2 : pass ? 1 : 0;
         }
         const int us = SideToMove == WHITE ? 0 : 1, them = us ^ 1;
         rows[0] = (uint16_t)(std::min((std::popcount(occ) - 2) * 8 / 31, 7) + 8 * (passed[us] + 4 * passed[them]));

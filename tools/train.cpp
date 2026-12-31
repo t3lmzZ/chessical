@@ -361,6 +361,11 @@ static void readGames(const Options& o, std::vector<Position>& train, std::vecto
 }
 
 // ---- the network, as the numbers of T slices of COLS neurons
+#ifdef _WIN32
+static void* alignedMemory(size_t n) { return _aligned_malloc(n, 64); }     // (Windows has no aligned_alloc)
+#else
+static void* alignedMemory(size_t n) { return std::aligned_alloc(64, n); }
+#endif
 struct Slice
 {
     alignas(64) float shared[768][COLS], sharedM[768][COLS], sharedV[768][COLS];
@@ -594,7 +599,7 @@ int main(int argc, char** argv)
     if (!o.str("convert").empty() && !o.str("out").empty())
     {
         initAreas();
-        for (auto& s : g_slice) { s = (Slice*)std::aligned_alloc(64, (sizeof(Slice) + 63) / 64 * 64); std::memset((void*)s, 0, sizeof(Slice)); }
+        for (auto& s : g_slice) { s = (Slice*)alignedMemory((sizeof(Slice) + 63) / 64 * 64); std::memset((void*)s, 0, sizeof(Slice)); }
         const auto numbers = [&](auto&& f) { for (auto s : g_slice) numbersOf(*s, f); f(g_outBias, O); };
         std::vector<double> sum; int count = 0; std::stringstream list(o.str("convert")); std::string name;
         while (std::getline(list, name, ','))
@@ -647,7 +652,7 @@ int main(int argc, char** argv)
     }
 
     std::mt19937_64 rng((u64)o.num("seed", 1)); std::normal_distribution<float> normal(0, 1);
-    for (auto& s : g_slice) { s = (Slice*)std::aligned_alloc(64, (sizeof(Slice) + 63) / 64 * 64); std::memset((void*)s, 0, sizeof(Slice)); }
+    for (auto& s : g_slice) { s = (Slice*)alignedMemory((sizeof(Slice) + 63) / 64 * 64); std::memset((void*)s, 0, sizeof(Slice)); }
     for (int r = 0; r < 768; r++) for (auto s : g_slice) for (int i = 0; i < COLS; i++) s->shared[r][i] = 0.05f * normal(rng);
     for (int r = 0; r < O * 2; r++) for (auto s : g_slice) for (int i = 0; i < COLS; i++) s->out[r >> 1][r & 1][i] = 0.05f * normal(rng);
     for (auto s : g_slice) for (int i = 0; i < COLS; i++) s->bias[i] = 0.1f;
