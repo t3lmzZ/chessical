@@ -16,6 +16,51 @@ The selective search (UCI option `Search` = `Strong`), its measurements and what
 - **Against version 2.0 (2715 on the CCRL Blitz scale): 277 wins, 15 draws, 8 losses**, 2 s + 20 ms, +505 Elo (+443 to +599). Such a large difference says little about the CCRL scale: it still has to be measured against engines around 3000.
 - Nothing here is released.
 
+## Handover of 31 December, 13:10 UTC
+
+The cloud session stops here, the user's PC goes on. Everything it needs is in `tools/cloud`: the scripts as they were used (their paths are those of the cloud machine), the numbers (`numbers.x1` is what the code has, `p11.txt` the state of the tuning), puzzles, and five networks (`networks/*.cbn.xz`, `cbn2flt.py` makes a start for the trainer out of them). The networks can go once the PC has them.
+
+| Network | What it is | Neighbours | First yardstick | New games | Search | Index to `m7` |
+|---|---|---|---|---|---|---|
+| `m7` | embedded | 6.350 | 9.486 | 10.896 | 10.785 | 0 |
+| **`h1`** | average of `p1_a` and `n24`: **the best one so far, no match played yet** | 6.091 | 9.340 | 10.723 | 10.362 | **+18** |
+| `p1_a` | 4 epochs on three quarters of all games (144 million positions), from `n24` | 6.099 | 9.637 | 10.801 | 10.292 | +8 |
+| `p1_b`, `p1_c` | other families (from `n10`, `n11`), the same way with other games | 6.254, 6.277 | 9.743, 9.793 | 11.018, 11.038 | 10.494, 10.415 | -7, -9 |
+| `n09` | a family from random numbers | 6.768 | 10.588 | 12.174 | 11.676 | -80 |
+
+Networks of different families can't be averaged number by number (that gives nonsense), but together they are the teachers for the next lesson, with `small=0.2 smallscale=0.95`.
+
+The last commands (selfplay: `clang++ -std=c++20 -O3 -march=x86-64-v3 -DNDEBUG -DCHESSICAL_DEV -DCHESSICAL_NETFILE -DCHESSICAL_TUNE -pthread`; train: `g++ -std=c++20 -O3 -DNDEBUG -DCHESSICAL_DEV -DCHESSICAL_NETFILE -DCHESSICAL_ANY_WEIGHTS -pthread`, with `-DTRAIN_AVX512` only for a CPU that has it):
+
+- Games: `CHESSICAL_NUMBERS=numbers.x1 CHESSICAL_STRONG_NET=n24.cbn CHESSICAL_SIBLINGS=5 selfplay sib4.gam 4 1800 600 <seed> 64 45 900`. In the same time 45% of the positions with alternatives teach more than 80% or 100% (index of the average with the start -2.5, -4.3 and -6.4 with 20 minutes of games each).
+- Training: `CHESSICAL_STRONG_NET=n24.cbn train out=p1_a files=yard.gam,<all games> checkfiles=1 lrend=0.02 lambda=0.85 k=163 decay=0 follow=0.6 even=1 apart=2 resolve=1 share=0.75 init=n24.flt seed=101 lr=0.0005 epochs=4`
+- Tuning, prepared but not started with the new networks: `CHESSICAL_STRONG_NET=<net> selfplay tune p11.txt 50000 0.0018 tune.gam <threads> 8000:40,30000:40,100000:20 600 <seed> 128 0`
+
+Next, in this order: a match of `h1` against `m7` (3000 nodes, 10 minutes), embed the better one; the safety net on against off with clocks (3 s + 30 ms); the rating (`rate.sh`); then tuning with the new network, and the next lesson from `p1_a`, `p1_b`, `p1_c`, `n09` and the exact mode.
+
+## What strong mode can't overlook: the safety net
+
+The selective search guesses which moves don't matter. So with `go depth` it finds only what it happens not to leave out. Searched to exactly the depth that a puzzle needs (mate in n: 2n - 1 plies) and no deeper:
+
+| | Mates in 1 to 5 | Wins of material, 2 to 7 plies |
+|---|---|---|
+| Exact mode | 443 of 443 | 165 of 165 |
+| Strong mode alone | 160 of 443 | 107 of 165 |
+| **Strong mode with its safety net** | **443 of 443** | **165 of 165** |
+
+The puzzles are positions from training games. A solver that tries every move of both sides decided about the mates, a second one, as simple as possible, confirmed those in up to 4 moves; the wins (at least 200 centipawns) are what the exact search sees. All in `tools/puzzles.cpp`.
+
+How it works (UCI option `Safety Net`, on by default, strong mode only):
+
+- `MateSolver` tries every move of both sides: what it says about mates in n moves is certain, also that there is none. Mate in 4 takes 1 to 15 ms, each move more about 20 to 40 times as long.
+- The exact search runs beside it, with its own evaluation. If it sees a win of material that the selective search doesn't, that move is searched first and in full.
+- **`go depth`: nothing within the depth is overlooked, up to 8 plies and mates in 5.** Deeper than that no search can promise it in reasonable time; then a tenth of the time goes to these checks (3% on a game clock), and they get as far as they get.
+- `go mate n`, in both modes: the solver alone. Its answer is certain.
+- `go movetime`: when a mate is found, a shorter one is looked for. With 0.1 s 145 of 148 shortest mates (strong mode alone 116, 28 of the others with a longer mate), with 1 s 37 of 37.
+
+Checked: with 1 and 4 threads; mated, stalemated, 50-move and repetition positions; stop, quit and clocks of 20 to 200 ms (no answer too late); the solver against the simple one in 2,025 positions; `bench` searches the same nodes as before on all four CPU levels (it runs without the net).
+**Not checked:** what the net costs in Elo; the same answers on all CPU levels with the net on (my test was cut short by its own timing); the self-checking build with the net; any Windows build.
+
 ## Results so far
 
 Elo with 95% range. Games between versions of the same engine overstate what is gained against others.

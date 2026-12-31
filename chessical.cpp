@@ -3661,6 +3661,7 @@ public:
         Move counter[769];
         u64 game = ~0ULL;                       // the game all this was learned in
         Move rootBest;                          // the best move of the running iteration so far (null: none has proven better)
+        Move first;                             // the root move to be searched first in the next iteration, whatever the table says
         int rootDelta = 1;                      // the width of the window at the root
         int optimism = 0;                       // added to the evaluation for the side to move at the root, taken off for the other one
         void forget()
@@ -3691,7 +3692,7 @@ public:
         S.optimism = 0;
         for (auto& p : S.ply) { p.excluded = p.killers[0] = p.killers[1] = Move(); p.cont = p.row = Strong::NO_PIECE; p.cutoffs = p.reduced = 0; p.ttPv = false; }
         S.ply[0].halfmoves = rootHalfmoves;
-        S.rootBest = Move();
+        S.rootBest = S.first = Move();
         selective = true;
         parallel = false;       // (the threads only share the hash table)
         if (Big::ready)
@@ -3703,6 +3704,7 @@ public:
     }
     //the next search belongs to another game: nothing learned so far counts
     void forgetGame() { if (strongState) strongState->game = ~0ULL; }
+    void tryFirst(const Move& m) { strongState->first = m; }
     //the search was stopped in the middle of an iteration: a move that had already proven better, or none
     Move unfinishedBest() const { return selective ? strongState->rootBest : Move(); }
 
@@ -4276,6 +4278,7 @@ private:
         if (!singular) here.ttPv = pv || (hit && tt.pv);
         const Width width(current);
         if (root && bm.isNull()) bm = pvBuffer[0];
+        if (root && !S.first.isNull()) bm = S.first;
         const bool ttCapture = !bm.isNull() && !bm.isQuiet();
 
         CHESSICAL_SELFCHECK(if (current.Safe) Check::notInCheck(current);)
@@ -4710,6 +4713,7 @@ private:
         }
         completed = !searchStopped();
         publishedNodes.store(nodes, std::memory_order_relaxed);
+        S.first = Move();
         if (!completed) return;
         score = positions[0].SideToMove * s;
         if (Tune::S_Optimism && !Ev::isCheckmate(s)) S.optimism = Tune::S_Optimism * s / (std::abs(s) + 100);
@@ -4887,6 +4891,145 @@ private:
 };
 
 // ------------------------------------------------------------------------------------------------
+//  Mates without guessing. The selective search leaves out moves that hardly ever matter, so on its own it can overlook a mate,
+//  however short. This solver tries every move of both sides. What it says about mates in up to n moves is certain: that there
+//  is one, and also that there is none. A position of the game that comes up again is a draw, and so are 50 moves without progress
+// ------------------------------------------------------------------------------------------------
+class MateSolver
+{
+public:
+    static constexpr int MOST = 20;                         // moves
+    i64 nodes = 0;
+    bool stopped = false;                                   // the time was up: the last question has no answer
+    std::vector<Move> line;                                 // the mate that was found, with the longest defence
+
+    //the next questions belong to another position of the game: what is in the table doesn't count any more
+    void forget() { salt += 0x9E3779B97F4A7C15ULL; for (Move& m : refuting) m = Move(); }
+    //can the side to move mate in n moves at most?
+    bool mates(const Board& b, const HistorySet& gameHistory, int halfmoves, int n, const std::function<bool()>& killFn)
+    {
+        if (table.empty()) table.resize((size_t)1 << BITS);
+        kill = &killFn; history = &gameHistory; stopped = false; line.clear();
+        side = (b.SideToMove == WHITE ? 0x5851F42D4C957F2DULL : 0x14057B7EF767814FULL) ^ (salt ^ salt >> 29) * 0xBF58476D1CE4E5B9ULL;
+        useTable = halfmoves + 2 * n < 100;                 // (otherwise a position isn't worth the same at every point)
+        n = std::min(n, MOST);
+        boards[0] = b;
+        if (!attack(0, n, 0, halfmoves)) return false;
+        follow(b, n, halfmoves);
+        return true;
+    }
+
+private:
+    static constexpr int BITS = 18;
+    struct Entry { u64 key = 0; u8 win = 255, none = 0; uint16_t move = 0; };       // a mate in so many moves is proven; there is none in so many
+    std::vector<Entry> table;
+    Board boards[2 * MOST + 2];
+    Move moves[(2 * MOST + 2) * 224], refuting[2 * MOST + 2];
+    const std::function<bool()>* kill = nullptr;
+    const HistorySet* history = nullptr;
+    u64 side = 0, salt = 0;
+    bool useTable = true;
+
+    bool poll() { if (!(++nodes & 1023) && *kill && (*kill)()) stopped = true; return stopped; }
+    static inline int clockAfter(const Move& m, int clock) { return m.isQuiet() && (m.flags & P::TypeMask) != P::Pawn ? clock + 1 : 0; }
+    Entry* entryOf(const Board& b) { return &table[(b.ZobristHash ^ side) >> (64 - BITS)]; }
+    void store(const Board& b, int win, int none, const Move& m)
+    {
+        if (!useTable || stopped) return;
+        Entry& e = *entryOf(b); const u64 key = b.ZobristHash ^ side;
+        if (e.key != key) { e = Entry(); e.key = key; }
+        if (win) { e.win = (u8)std::min<int>(e.win, win); e.move = (uint16_t)TT::move16(m); }
+        e.none = (u8)std::max<int>(e.none, none);
+    }
+
+    //the attacker is to move: can he mate in n moves at most?
+    bool attack(int ply, int n, int first, int clock)
+    {
+        const Board& b = boards[ply];
+        if (poll() || clock >= 100) return false;
+        if (n > 1 && useTable) { const Entry& e = *entryOf(b); if (e.key == (b.ZobristHash ^ side)) { if (e.win <= n) return true; if (e.none >= n) return false; } }
+        Board::CheckInfo ci;
+        b.checkInfo(ci);
+        MoveGen gen{ moves, first };
+        if (n > 1 || ci.discovered) gen.collectAll(b);
+        else                                                // the last move has to give check
+        {
+            const u64 squares = ci.checkSquares[P::Pawn >> 2] | ci.checkSquares[P::Knight >> 2] | ci.checkSquares[P::Queen >> 2];
+            gen.collectCaptures(b, squares, 0); gen.collectQuiets(b, squares);
+        }
+        const u64 test = b.isChecked(b.SideToMove) ? ~0ULL : b.legalityTestMask();
+        for (int pass = 0; pass < (n > 1 ? 2 : 1); pass++)  // moves that may give check first: there are few answers to them
+            for (int i = first; i < gen.next; i++)
+            {
+                const Move m = moves[i]; const bool plain = Board::givesNoCheck(m, ci);
+                if (plain != (pass == 1) || !boards[ply + 1].playSearch(b, m, Board::needsTest(m, test), false)) continue;
+                if (defend(ply + 1, n - 1, gen.next, clockAfter(m, clock), !plain)) { if (n > 1) store(b, n, 0, m); return true; }
+                if (stopped) return false;
+            }
+        if (n > 1) store(b, 0, n, Move());
+        return false;
+    }
+    //the other side is to move: is it mated, or in n more moves of the attacker, whatever it does?
+    bool defend(int ply, int n, int first, int clock, bool mayBeCheck)
+    {
+        const Board& b = boards[ply];
+        if (poll() || history->contains(b.ZobristHash)) return false;
+        const bool check = mayBeCheck && b.isChecked(b.SideToMove);
+        if (n == 0 && !check) return false;
+        if (n > 1 && useTable) { const Entry& e = *entryOf(b); if (e.key == (b.ZobristHash ^ side)) { if (e.win <= n) return true; if (e.none >= n) return false; } }
+        MoveGen gen{ moves, first };
+        const u64 evade = check ? b.evasionTargets() : ~0ULL, test = check ? ~0ULL : b.legalityTestMask();
+        gen.collectCaptures(b, evade); gen.collectQuiets(b, evade);
+        const Move last = refuting[ply];                    // what has refuted another move at this point often refutes this one, too
+        bool any = false;
+        for (int pass = 0; pass < 2; pass++)
+            for (int i = first; i < gen.next; i++)
+            {
+                const Move m = moves[i];
+                if ((m == last) != (pass == 0) || !boards[ply + 1].playSearch(b, m, Board::needsTest(m, test), false)) continue;
+                any = true;
+                if (n == 0 || clock >= 100) return false;
+                if (history->contains(boards[ply + 1].ZobristHash) || !attack(ply + 1, n, gen.next, clockAfter(m, clock)))
+                {
+                    if (stopped) return false;
+                    refuting[ply] = m;
+                    if (n > 1) store(b, 0, n, m);
+                    return false;
+                }
+            }
+        if (!any) return check;                             // mate, or stalemate
+        if (n > 1) store(b, n, 0, Move());
+        return true;
+    }
+    //the moves of the mate in n that was just proven
+    void follow(Board b, int n, int clock)
+    {
+        const std::function<bool()> never; kill = &never;
+        while (n > 0)
+        {
+            Move list[256], chosen; MoveGen g{ list, 0 }; g.collectAll(b);
+            const Entry& e = *entryOf(b); const uint16_t known = e.key == (b.ZobristHash ^ side) && e.win <= n ? e.move : 0;
+            for (int pass = 0; pass < 2 && chosen.isNull(); pass++)
+                for (int i = 0; i < g.next && chosen.isNull(); i++)
+                    if ((known && TT::move16(list[i]) == known) == (pass == 0) && boards[1].play(b, list[i]) && defend(1, n - 1, 0, clockAfter(list[i], clock), true)) chosen = list[i];
+            if (chosen.isNull()) return;
+            line.push_back(chosen); clock = clockAfter(chosen, clock);
+            Board x; x.play(b, chosen); b = x;
+            int longest = 0; g.next = 0; g.collectAll(b);
+            for (int i = 0; i < g.next; i++)
+            {
+                if (!x.play(b, list[i])) continue;
+                int k = 1; while (k < n - 1) { boards[0] = x; if (attack(0, k, 0, clockAfter(list[i], clock))) break; k++; }
+                if (k > longest) { longest = k; chosen = list[i]; }
+            }
+            if (!longest) return;
+            line.push_back(chosen); clock = clockAfter(chosen, clock);
+            x.play(b, chosen); b = x; n = longest;
+        }
+    }
+};
+
+// ------------------------------------------------------------------------------------------------
 //  Engine: owns the position, runs the main search thread + helper threads (cooperative, see Busy and helperSearch)
 // ------------------------------------------------------------------------------------------------
 class Engine
@@ -4900,6 +5043,7 @@ public:
     int moveOverhead = DEFAULT_MOVE_OVERHEAD;         // UCI "Move Overhead": the time between the engine and the clock
     bool running = false;
     bool strong = false;                              // UCI "Search": the selective search instead of the exact one
+    bool safetyNet = true;                            // UCI "Safety Net": strong mode checks itself with searches that leave nothing out
 
     int sideToMove() const { return board.SideToMove; }
 
@@ -4921,6 +5065,7 @@ public:
     void prepare()
     {
         while ((int)searchers.size() < threads) searchers.push_back(std::make_unique<Searcher>());
+        if (strong && safetyNet && !plain) { plain = std::make_unique<Searcher>(); judge = std::make_unique<Searcher>(); solver = std::make_unique<MateSolver>(); }
         while ((int)pool.size() < threads - 1) { const int id = (int)pool.size() + 1; pool.emplace_back([this, id] { poolWorker(id); }); }
     }
 
@@ -4964,6 +5109,15 @@ public:
         time.goUnlimited(maxDepth, infinite);
         startSearch(softNodes ? 6 * softNodes : maxNodes);
     }
+    //is there a mate in at most so many moves? Every move of both sides is tried, in either mode
+    void goMate(int moves)
+    {
+        stop();
+        if (!solver) solver = std::make_unique<MateSolver>();
+        mateGoal = std::clamp(moves, 1, MateSolver::MOST);
+        time.goUnlimited(strong ? 12 : 6, false);
+        startSearch(INT64_MAX);
+    }
     void goMoveTime(int moveTime, int maxDepth, i64 maxNodes)
     {
         stop();
@@ -4990,7 +5144,7 @@ public:
 
     i64 totalNodes() const
     {
-        i64 n = mainSearch ? mainSearch->publishedNodes.load(std::memory_order_relaxed) : lastMainNodes;
+        i64 n = (mainSearch ? mainSearch->publishedNodes.load(std::memory_order_relaxed) : lastMainNodes) + checkNodes.load(std::memory_order_relaxed);
         for (int id = 1; id <= helperCount; id++) n += searchers[id]->publishedNodes.load(std::memory_order_relaxed);
         return n;
     }
@@ -5158,6 +5312,7 @@ private:
         if (gameHistory.keys != lastHistory) { TT::newGeneration(); lastHistory = gameHistory.keys; }
 
         completedDepth = 0;
+        certain = false; checkNodes = 0;
         resultClosed = false;
         votes.assign(strong && Tune::S_Smp == 3 ? threads : 0, Vote());
         publishedScore = 0;
@@ -5168,6 +5323,9 @@ private:
         mainSearch = searchers[0].get();
         searchNodes = maxNodes;
         stopHelpers = false;
+        checking = strong && safetyNet && maxNodes > 1LL << 40;                   // (a limit on nodes is for experiments)
+        everything = checking && time.mode() == TimeControl::Unlimited && !time.isInfinite();
+        holdHelpers = everything;                                                 // (up to SURE_DEPTH only results that were checked are published)
         {
             std::lock_guard<std::mutex> lock(poolMutex);
             helperCount = threads - 1;
@@ -5187,6 +5345,7 @@ private:
     void helperSearch(Searcher& s, int id)
     {
         const bool alone = strong && Tune::S_Smp >= 2;       // every thread finishes its own iterations
+        while (holdHelpers.load() && !stopHelpers.load()) std::this_thread::sleep_for(std::chrono::microseconds(100));
         auto kill = [this, &s, alone] { return stopHelpers.load(std::memory_order_relaxed) || (!alone && completedDepth.load(std::memory_order_relaxed) >= s.depth); };
         while (!stopHelpers.load(std::memory_order_relaxed))
         {
@@ -5241,6 +5400,8 @@ private:
         else { std::lock_guard<std::mutex> lock(resultMutex); if (best.isNull()) best = mainSearch->bestMove(); if (best.isNull()) best = firstLegalMove(); }
 
 
+        if (mateGoal) seekMate();
+        if (checking && !certain) beginChecks();
         const bool alone = strong && Tune::S_Smp >= 2;
         auto kill = [this, alone] { return time.checkTimeBudget() || (!alone && completedDepth.load(std::memory_order_relaxed) >= mainSearch->depth); };
         while (mainSearch)
@@ -5251,19 +5412,22 @@ private:
                 const bool noisy = !best.isQuiet() || (best.flags >= P::KnightPromotion && best.flags < P::CastleShort) || board.isChecked(board.SideToMove);
                 if (mainSearch->nodes >= (noisy ? softNodes / 4 : Tune::S_SoftNodes > 1 ? (i64)(softNodes * worth(mainSearch->score)) : softNodes)) break;
             }
-            if (!(strong ? time.selectiveDeeper(mainSearch->depth, timeFactor()) : time.canSearchDeeper(mainSearch->depth)) || decided()) break;
+            if (certain || !(strong ? time.selectiveDeeper(mainSearch->depth, timeFactor()) : time.canSearchDeeper(mainSearch->depth))) break;
+            if (decided()) { if (checking) shortestMate(); break; }
+            if (checking && check(mainSearch->depth + 1)) break;
             mainSearch->searchDeeper(kill);
-            if (mainSearch->complete()) publish(*mainSearch, 0);
+            if (mainSearch->complete()) { if (everything && mainSearch->depth <= checks.depth && !sound(*mainSearch)) publishCertain(mainSearch->depth, plain->score, plain->principalVariation()); else publish(*mainSearch, 0); }
             else if (completedDepth.load() < mainSearch->depth) break;   // out of time, 'stop' or node limit
         }
         //Done searching! The result is final now and announced without waiting for the helpers: each of them notices
         //within 256 nodes that it has to stop, but it needs a CPU for that first - on a busy PC that took seconds, with
         //the clock running.
-        stopHelpers = true;
+        stopHelpers = true; holdHelpers = false;
         { std::lock_guard<std::mutex> lock(resultMutex); resultClosed = true; }     // an iteration completed too late is ignored
         lastMainNodes = mainSearch->nodes;
         if (strong && Tune::S_Smp == 3 && threads > 1) vote();
-        takeUnfinishedIteration();
+        if (!certain) takeUnfinishedIteration();
+        if (checking && !certain) avoidMate();
         if (time.isInfinite())       // 'go infinite': the result only after 'stop'
         {
             std::unique_lock<std::mutex> lock(stopMutex);
@@ -5307,6 +5471,135 @@ private:
         Board next;
         for (int i = 0; i < gen.next; i++) if (next.play(board, list[i])) return list[i];
         return Move();
+    }
+
+    // ---- strong mode's safety net. The selective search guesses which moves can't matter. So a small share of the time goes to two searches
+    // ---- that never guess: the mate solver, and the exact search with its own evaluation. With 'go depth' nothing within the depth is
+    // ---- overlooked up to SURE_DEPTH plies and mates in SURE_MATES moves, however long it takes; otherwise as far as the time allows
+    static constexpr int SURE_DEPTH = 8, SURE_MATES = 5;
+    std::unique_ptr<MateSolver> solver;
+    std::unique_ptr<Searcher> plain, judge;           // the exact search of this position, and of the position after a move
+    HistorySet plainHistory;                          // (its entries in the hash table have keys of their own)
+    static constexpr u64 PLAIN_KEY = 0x2545F4914F6CDD1DULL;
+    struct Checks { int noMate = 0, depth = 0; double us = 0, mateUs = 0.1, depthUs = 2; } checks;      // no mate in so many moves is proven; depth of the exact search; time spent, and by the last step of each
+    bool checking = false, everything = false, certain = false;
+    std::atomic<i64> checkNodes{ 0 }; i64 judged = 0;                      // what the checks have searched
+    void countChecks() { checkNodes.store(solver->nodes + (plain ? plain->publishedNodes.load(std::memory_order_relaxed) : 0) + judged, std::memory_order_relaxed); }
+    std::atomic<bool> holdHelpers{ false };
+    int mateGoal = 0;                                 // 'go mate'
+
+    void beginChecks()
+    {
+        checks = Checks();
+        solver->forget(); solver->nodes = 0; judged = 0;
+        Board root = board; root.ZobristHash ^= PLAIN_KEY;
+        plainHistory.clear();
+        for (const u64 k : gameHistory.keys) plainHistory.add(k ^ PLAIN_KEY);
+        plain->reset(root, plainHistory, false);
+    }
+    //a result without any guess takes the place of the last iteration. score: white's point of view
+    void publishCertain(int d, int score, const std::vector<Move>& line)
+    {
+        std::lock_guard<std::mutex> lock(resultMutex);
+        if (resultClosed || line.empty()) return;
+        d = std::max(d, completedDepth.load());
+        publishedPV = line; publishedScore = score; best = line[0]; stableIterations = 0;
+        time.iterationDone(d, best);
+        completedDepth.store(d);
+        report(d);
+    }
+    //what has to be checked before the iteration 'd'. True: the game is decided within the depth of a check, nothing more to search
+    bool check(int d)
+    {
+        const double share = time.mode() == TimeControl::GameClock ? 0.03 : 0.1;
+        if (d > SURE_DEPTH + 1) holdHelpers = false;
+        while (!time.checkTimeBudget())
+        {
+            const bool mateDue = everything && checks.noMate < std::min((d + 1) / 2, SURE_MATES), depthDue = everything && checks.depth < std::min(d, SURE_DEPTH);
+            const double start = (double)time.elapsedUs(), left = share * start - checks.us, mateCost = 40 * checks.mateUs, depthCost = 7 * checks.depthUs;
+            const bool mate = mateDue || (!depthDue && (mateCost <= depthCost || checks.depth >= Searcher::MAX_PLY - 2) && checks.noMate < MateSolver::MOST);
+            if (!mateDue && !depthDue && (mate ? mateCost : depthCost) > left) return false;
+            const double most = mateDue || depthDue ? 1e18 : 4 * left;                  // (what takes much longer than expected has to wait)
+            const std::function<bool()> late = [this, start, most] { return time.checkTimeBudget() || (double)time.elapsedUs() - start > most; };
+            if (mate)
+            {
+                const int n = checks.noMate + 1;
+                const bool found = solver->mates(board, gameHistory, rootHalfmoves(), n, late);
+                const double took = (double)time.elapsedUs() - start; checks.us += took; countChecks();
+                if (found) { certain = true; publishCertain(2 * n - 1, sideToMove() * (Ev::CheckmateScore - (2 * n - 1)), solver->line); return true; }
+                if (solver->stopped) checks.mateUs = took / 20; else { checks.noMate = n; checks.mateUs = std::max(took, 0.5); }
+            }
+            else
+            {
+                const int score = plain->score; const std::vector<Move> line = plain->principalVariation();
+                plain->searchDeeper(late);
+                const double took = (double)time.elapsedUs() - start; checks.us += took; countChecks();
+                if (!plain->complete()) { plain->adopt(checks.depth, score, line); checks.depthUs = took / 3.5; continue; }
+                checks.depth = plain->depth; checks.depthUs = std::max(took, 1.0);
+                //(a mate beyond the depth, seen by the quiescence search, is real, but there may be a shorter one)
+                if (Ev::isCheckmate(plain->score) && Ev::CheckmateScore - std::abs(plain->score) <= plain->depth) { certain = true; publishCertain(plain->depth, plain->score, plain->principalVariation()); return true; }
+                //it wins something that the selective search hasn't seen: that move is looked at first and with full depth
+                if (completedDepth.load() > 0 && plain->bestMove() != best && sideToMove() * (plain->score - publishedScore) >= 80) mainSearch->tryFirst(plain->bestMove());
+            }
+        }
+        return false;
+    }
+    //'go movetime': the selective search has found a mate. Is there a shorter one?
+    void shortestMate()
+    {
+        const int score = sideToMove() * publishedScore, longest = Ev::mateDistance(score);
+        if (time.mode() == TimeControl::GameClock || score < 0) return;
+        const std::function<bool()> late = [this] { return time.checkTimeBudget(); };
+        for (int n = checks.noMate + 1; n < longest; n++)
+        {
+            const bool found = solver->mates(board, gameHistory, rootHalfmoves(), n, late);
+            countChecks();
+            if (solver->stopped) return;
+            if (found) { certain = true; publishCertain(2 * n - 1, sideToMove() * (Ev::CheckmateScore - (2 * n - 1)), solver->line); return; }
+        }
+    }
+    //the exact search of the same depth: is strong mode's move about as good as the best one there?
+    bool sound(const Searcher& s)
+    {
+        const Move m = s.bestMove(), other = plain->bestMove();
+        if (m == other || m.isNull() || other.isNull()) return true;
+        const int least = sideToMove() * plain->score - 40, d = plain->depth;
+        Board root = board, x; root.ZobristHash ^= PLAIN_KEY; x.play(root, m);
+        if (d < 2) return false;
+        judge->reset(x, plainHistory, false);
+        while (judge->depth < d - 1) { judge->searchDeeper([this] { return time.checkTimeBudget(); }); if (!judge->complete()) return true; }
+        judged += judge->publishedNodes.load(std::memory_order_relaxed); countChecks();
+        if (sideToMove() * judge->score >= least) return true;
+        mainSearch->tryFirst(other);
+        return false;
+    }
+    //the last look: the move to be played must not allow a short mate that another one avoids
+    void avoidMate()
+    {
+        if (best.isNull() || rootMoves < 2 || Ev::isCheckmate(publishedScore)) return;
+        const int n = everything ? std::min(completedDepth.load() / 2, 4) : std::min(std::max(2, checks.noMate - 1), 4);
+        const double start = (double)time.elapsedUs(), most = everything ? 1e18 : std::max(2000.0, 0.05 * start);
+        const std::function<bool()> late = [this, start, most] { return (everything ? time.isStopped() : false) || (double)time.elapsedUs() - start > most; };
+        auto allows = [&](const Move& m) { Board x; if (!x.play(board, m)) return true; const int clock = m.isQuiet() && (m.flags & P::TypeMask) != P::Pawn ? rootHalfmoves() + 1 : 0; for (int k = 1; k <= n; k++) { if (solver->mates(x, gameHistory, clock, k, late)) return true; if (solver->stopped) return false; } return false; };
+        if (!allows(best)) return;
+        std::vector<Move> others; if (!plain->bestMove().isNull()) others.push_back(plain->bestMove());
+        { Move list[256]; MoveGen gen{ list, 0 }; gen.collectAll(board); others.insert(others.end(), list, list + gen.next); }
+        for (const Move& m : others) if (m != best && !allows(m) && !solver->stopped) { best = m; publishedPV = { m }; uciWrite("info string the move found first allows a mate, playing " + moveName(m)); return; }
+    }
+    //'go mate': the solver alone, then a short search for a move to play if there is no such mate
+    void seekMate()
+    {
+        const std::function<bool()> late = [this] { return time.checkTimeBudget(); };
+        solver->forget(); solver->nodes = 0;
+        for (int n = 1; n <= mateGoal && !certain; n++)
+        {
+            const bool found = solver->mates(board, gameHistory, rootHalfmoves(), n, late);
+            if (solver->stopped) break;
+ checkNodes = solver->nodes;
+            if (found) { certain = true; publishCertain(2 * n - 1, sideToMove() * (Ev::CheckmateScore - (2 * n - 1)), solver->line); }
+            else uciWrite("info string no mate in " + std::to_string(n) + " (every move was tried, " + std::to_string(time.elapsed()) + " ms)");
+        }
+        mateGoal = 0;
     }
 
     //with a time limit: nothing a deeper iteration finds could change the move to play
@@ -5475,6 +5768,7 @@ static void uciGo(const std::vector<std::string>& tokens)
         tokenValue(tokens, white ? "winc" : "binc", inc);
         g_engine->goClock(time, inc, movesToGo, maxDepth, maxNodes);
     }
+    else if (int mate = 0; !infinite && tokenValue(tokens, "mate", mate) && mate > 0) g_engine->goMate(mate);
     else if (!infinite && moveTime > 0) g_engine->goMoveTime(moveTime, maxDepth, maxNodes);
     else g_engine->goUnlimited(maxDepth, maxNodes, infinite);   // depth / nodes / infinite
 }
@@ -5503,6 +5797,7 @@ static void uciSetOption(const std::vector<std::string>& tokens)
     else if (name == "threads") g_engine->setThreads(std::atoi(value.c_str()));
     else if (name == "move overhead") g_engine->moveOverhead = std::clamp(std::atoi(value.c_str()), 0, 5000);
     else if (name == "clear hash") g_engine->reset();
+    else if (name == "safety net") { g_engine->stop(); g_engine->safetyNet = value != "false"; }
     else if (name == "search")
     {
         const bool strong = value == "Strong" || value == "strong";
@@ -6008,6 +6303,7 @@ static void bench(int depth, bool all)
     else for (const char* f : fens) specs.push_back(std::string("fen ") + f);
     bool silent = g_silent;
     i64 nodes = 0; int ms = 0;
+    const bool net = g_engine->safetyNet; g_engine->safetyNet = false;           // (the speed of the search itself)
     for (const std::string& spec : specs)
     {
         g_engine->reset();
@@ -6016,7 +6312,7 @@ static void bench(int depth, bool all)
         g_engine->waitForSearch();
         nodes += g_engine->totalNodes(); ms += g_engine->elapsedMs();
     }
-    g_silent = silent;
+    g_silent = silent; g_engine->safetyNet = net;
     uciWrite("bench: " + std::to_string(nodes) + " nodes " + std::to_string(ms) + " ms " +
              std::to_string((i64)(nodes / (std::max(1, ms) / 1000.0))) + " nps (" + std::to_string(g_engine->threads) + " threads)");
     g_engine->setupPosition(STARTING_POS_FEN);
@@ -6083,6 +6379,7 @@ int run(const char* arch)
             uciWrite("option name Move Overhead type spin default " + std::to_string(Engine::DEFAULT_MOVE_OVERHEAD) + " min 0 max 5000");
             uciWrite("option name Clear Hash type button");
             uciWrite("option name Search type combo default Exact var Exact var Strong");
+            uciWrite("option name Safety Net type check default true");
 #ifdef CHESSICAL_TUNE
             uciWrite("option name t_mtg type spin default " + std::to_string(Tune::MovesToGo) + " min 1 max 1000");
             uciWrite("option name t_mless type spin default " + std::to_string(Tune::MovesLess) + " min 0 max 100");
