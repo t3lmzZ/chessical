@@ -43,6 +43,11 @@ Next, in this order: a match of `h1` against `m7` (3000 nodes, 10 minutes), embe
 - The Windows build works (g++ 16) after two small fixes: a variable named `far` (a macro in the Windows headers) and `aligned_alloc`, which Windows does not have. State 36a9aab has the same node counts as in the cloud on all four CPU levels: `bench 13 all` in strong mode 1,433,347, `bench 6 all` and `bench 7 all` in exact mode 6,436,794 and 30,616,547. `verify 4 3 0`: no mismatch.
 - The puzzles on Windows: safety net 443 of 443 mates and 165 of 165 wins of material, exact mode the same, strong mode alone 160 and 107.
 - On Windows the time a thread has worked is measured too coarsely: `selfplay match` and `tune` searched 14,500 nodes instead of 3,000. Until that is corrected: `CHESSICAL_TIME_SHARE=0`.
+- `h1` against `m7`: **+22 Elo (+15 to +29)**, 5437 games at 3000 nodes per move. It is not embedded yet.
+- The exact mode's attack terms (claude/bold-bohr-nccsyc 03e8409) are merged: same node counts as in both branches (`bench 7 all` 29,894,537, `bench 8` 22,561,788, strong mode `bench 13 all` 1,433,347 on all four levels), `verify 5 2 0` no mismatch. The puzzles in wins.txt were made with the older evaluation, 3 of them are none any more; 90 new ones (`tools/cloud/wins-31dec.txt`): exact mode 90, safety net 90, strong mode alone 60.
+- Games of 1 to 3 seconds against other engines are worthless: they reach only 1,000 to 7,000 nodes per move then (start-up, timers of the system). The results against Berserk at 1.5 s + 15 ms are such games.
+- `selfplay` measures the time of a thread exactly on Windows, too, so tuning works there.
+- `tools/gpu`: a trainer for the graphics card (OpenCL), the same results as train.cpp, 1.9 million positions per second on an RTX 3050. It reads the files that train.cpp writes with `cache=`.
 - The PC now plays training games with 14 threads, trains and compares networks by itself.
 
 ## What strong mode can't overlook: the safety net
