@@ -81,7 +81,7 @@ How networks are compared without games (the older way): the errors on 160,000 p
 - **Loss**: squared difference of the chances to win, 1 / (1 + exp(-evaluation / 200)). The limits (300 for the sum, 60 and 300 for the attack terms) are part of the training. At a limit only what leads back inside counts.
 - **Optimizer**: Adam, batches of 16,384, learning rate 0.0012 falling to 2% of it along a cosine, 4 passes over all good games, always starting from the network before. The parts of the king areas learn with 15% of the rate, the attack terms with three times the rate. Output weights stay within 2.5.
 - **Whole numbers**: rows of the pieces times 255, output weights times 200 * 2^14 / 255^2, the eight direct numbers of an attack term in 1/16 centipawn.
-- 193 million positions so far, 7 GB. They and the tools exist only on the cloud machine: this branch is limited to the engine source, the build script and notes.
+- The tools with a how-to are in `tools-net/`. The 193 million positions so far (7 GB) exist only on the cloud machine. Games don't belong into the repository.
 
 ## Tried and not used
 
