@@ -38,6 +38,13 @@ The last commands (selfplay: `clang++ -std=c++20 -O3 -march=x86-64-v3 -DNDEBUG -
 
 Next, in this order: a match of `h1` against `m7` (3000 nodes, 10 minutes), embed the better one; the safety net on against off with clocks (3 s + 30 ms); the rating (`rate.sh`); then tuning with the new network, and the next lesson from `p1_a`, `p1_b`, `p1_c`, `n09` and the exact mode.
 
+### On the user's PC, 31 December, evening
+
+- The Windows build works (g++ 16) after two small fixes: a variable named `far` (a macro in the Windows headers) and `aligned_alloc`, which Windows does not have. State 36a9aab has the same node counts as in the cloud on all four CPU levels: `bench 13 all` in strong mode 1,433,347, `bench 6 all` and `bench 7 all` in exact mode 6,436,794 and 30,616,547. `verify 4 3 0`: no mismatch.
+- The puzzles on Windows: safety net 443 of 443 mates and 165 of 165 wins of material, exact mode the same, strong mode alone 160 and 107.
+- On Windows the time a thread has worked is measured too coarsely: `selfplay match` and `tune` searched 14,500 nodes instead of 3,000. Until that is corrected: `CHESSICAL_TIME_SHARE=0`.
+- The PC now plays training games with 14 threads, trains and compares networks by itself.
+
 ## What strong mode can't overlook: the safety net
 
 The selective search guesses which moves don't matter. So with `go depth` it finds only what it happens not to leave out. Searched to exactly the depth that a puzzle needs (mate in n: 2n - 1 plies) and no deeper:
