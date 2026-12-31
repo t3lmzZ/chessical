@@ -10,7 +10,9 @@ State of the branch, results so far and the next step. Everything here was measu
 - 29 December: a network from 175 million positions, **+16 Elo (+2 to +30)** at equal depth against the one measured above (1800 games).
 - 31 December: **attack terms** and a network from 193 million positions, together **+49 Elo (+35 to +63)** at equal depth against the version of 29 December (1800 games). The match with clocks is still to come.
 - The search is unchanged and exact: `verify 5 3 0` with 1 thread has 0 mismatches, the self-checking build finds no difference in 6.1 million comparisons (now on all four CPU levels), and all four levels search the same nodes (1 thread, 64 MB hash: `bench 7 all` = 29,894,537, `bench 8` = 22,561,646).
-- The machine was suspended from the evening of 29 December to midday of 31 December. The training goes on until the night to 1 January.
+- The machine was suspended from the evening of 29 December to midday of 31 December. On 31 December, 13:00 UTC, all jobs there were stopped, because the user's PC takes over. No network is better than the one in the source.
+
+**Not done yet:** the match with clocks of this version against 2.0 (the +189 above belong to the network of 28 December), `verify 8 3 0` and `verify 9 3 0 0 14` with 1 and with several threads, the long final training, and everything on Windows.
 
 ## Changes in the engine
 
@@ -64,9 +66,27 @@ Later findings:
 - How far the terms may go down hardly matters (40 to 200 centipawns), but up it does: 300 is clearly better than 100. They mostly find what the side to move can win.
 - The network knows its training games partly by heart: its error on games it has seen is about 10% smaller than on others. More games help, more passes over the same ones hardly.
 
-How networks are compared without games: the errors on 160,000 positions searched with 50,000 nodes each. A change of 0.001 on game positions is worth about 50 Elo, and 0.001 on positions taken from the tree of the exact search about 32 Elo. This reproduces all matches so far.
+- **31 December: a better yardstick.** 6000 groups of positions that are one move apart (after the five moves that look best and one random one, 20,000 nodes each). Only the differences within a group count: the squared error minus the group's mean error, in chances to win (score / 163 for the target, score / 200 for the network). 0.001 is worth about 150 Elo, which explains six earlier matches. The network in the source has 0.00700, the one of 29 December 0.00736, the best with 256 neurons 0.00769, no opinion at all 0.00990.
+- Rounding to whole numbers costs nothing on it (0.00700 both ways). So training can go on from the numbers in the source.
+- Side positions with three times the weight: better on this yardstick, worse on positions of games, and +0 (-13 to +13) in 2000 games. So all weights stay 1.
+- Which facts the attack terms need: attacked pieces, mobility, checks and passed pawns do nearly everything; the queen, pawn pushes and pieces in danger add a little; king zones, pins, pawn structure, king distances and escape squares nothing.
+- **New recipe for the training games, not trained on yet:** at 35% of the positions the four best-looking moves and one random one are played, and each position after them gets a search of 900 nodes. Positions from the search tree get 1200 instead of 3600 nodes. That gives 800 to 950 positions per second and thread instead of 440. (The idea of the neighbours comes from the work on the strong mode, where it brought +21 Elo.)
+
+How networks are compared without games (the older way): the errors on 160,000 positions searched with 50,000 nodes each. A change of 0.001 on game positions is worth about 50 Elo, and 0.001 on positions taken from the tree of the exact search about 32 Elo. This reproduces all matches so far.
+
+## The recipe in short
+
+- **Games**: self-play from random openings, 3600 nodes per move, selective search with the network's evaluation. Training uses positions that are not in check, whose best move is quiet and whose score is below 2500 centipawns; side positions below 1500.
+- **Target**: chance to win, score / k with k fitted to the results of each file (about 163). In games it is averaged with what follows: 0.15 own score + 0.85 of the next target, the result at the end. Side positions use their own score alone.
+- **Loss**: squared difference of the chances to win, 1 / (1 + exp(-evaluation / 200)). The limits (300 for the sum, 60 and 300 for the attack terms) are part of the training. At a limit only what leads back inside counts.
+- **Optimizer**: Adam, batches of 16,384, learning rate 0.0012 falling to 2% of it along a cosine, 4 passes over all good games, always starting from the network before. The parts of the king areas learn with 15% of the rate, the attack terms with three times the rate. Output weights stay within 2.5.
+- **Whole numbers**: rows of the pieces times 255, output weights times 200 * 2^14 / 255^2, the eight direct numbers of an attack term in 1/16 centipawn.
+- 193 million positions so far, 7 GB. They and the tools exist only on the cloud machine: this branch is limited to the engine source, the build script and notes.
 
 ## Tried and not used
+
+- Trying the capture that refuted the last position first, before all captures are generated: 9 to 13% slower, and only captures of more valuable pieces: no difference. The move order at the leaves is already good: 1.1 moves searched per cutoff.
+- A table of evaluations already computed at the leaves: only 15 to 20% would be found again, about what looking them up costs.
 
 - Iterations in steps of two plies: 9 to 16% faster to depths 7 and 8, 6% slower to depth 9.
 - Killer moves before captures at the leaves when the side is ahead: 40 to 200% slower.
@@ -75,6 +95,10 @@ How networks are compared without games: the errors on 160,000 positions searche
 - Using exact results of earlier moves of the game again. That is exact for positions from which no line leads back to a position of the game (a pawn has moved or a piece was captured since the root), and all 205 test scores were equal. But the first iterations cost so little that nothing was gained: 1.3% fewer nodes, no measurable time.
 - Special rules for drawn endgames: only about 2% of the training games end drawn although the engine sees a clear advantage, and most of those are hard but won.
 
-## Next step
+## Next steps
 
-More games with the stronger generator until the night, then a long final training, the final checks and the match with clocks.
+1. About 100 million positions with the new recipe, played with the network in the source.
+2. A long training on all good positions, starting from the network in the source. Choose by the error on neighbours, confirm with a match at equal depth, then with clocks.
+3. The final checks listed under "Not done yet", and the match with clocks against 2.0 (at least 600 games, nothing else running).
+
+A small speed-up that is ready to be done: the attack terms take about 11% of the time and add up 23 rows per position. The rows that stand for "none" (checks, attacks on the queen, danger) can be moved into the constant part, which leaves about 14 rows with exactly the same result.
