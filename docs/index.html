@@ -4,18 +4,18 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="google-site-verification" content="-qcwUztOovVposv4-2iMFrK-ykbSyUhbckiU0QXttu4">
-<title>Chessical – free UCI chess engine with exact minimax scores</title>
-<meta name="description" content="Chessical is a free, open-source UCI chess engine for Windows. Every completed depth gives exactly the plain minimax score. About 2715 Elo, multithreaded.">
+<title>Chessical – free UCI chess engine that misses no mate in its depth</title>
+<meta name="description" content="Free, open-source UCI chess engine for Windows. It overlooks no mate and no win of material within the depth it shows. 3635 on the CCRL Blitz scale (own estimate, not an official rating).">
 <meta name="robots" content="max-image-preview:large">
 <meta property="og:type" content="website">
-<meta property="og:title" content="Chessical – free UCI chess engine with exact minimax scores">
-<meta property="og:description" content="Every completed depth is exactly the plain minimax value. Up to 35 times as fast as the Leorik 1.0 it is based on, and 540 to 620 Elo stronger on a single thread. Free, MIT license, Windows x86-64.">
+<meta property="og:title" content="Chessical – free UCI chess engine that misses no mate in its depth">
+<meta property="og:description" content="One search looks far ahead, an exact one checks it: no mate and no win of material within the depth it shows is overlooked. About 3635 on the CCRL Blitz scale (own estimate, not an official rating). Free, MIT license, Windows x86-64.">
 <meta property="og:url" content="https://t3lmzz.github.io/chessical/">
 <meta property="og:site_name" content="Chessical">
 <meta property="og:image" content="https://t3lmzz.github.io/chessical/chessical-chess-engine.jpg">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="Chessical, exact minimax chess engine: a white knight on a chessboard, its eight moves drawn as arcs of light, the best one in gold">
+<meta property="og:image:alt" content="Chessical chess engine: a white knight on a chessboard, its eight moves drawn as arcs of light, the best one in gold">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="author" content="t3lmzZ">
 <link rel="canonical" href="https://t3lmzz.github.io/chessical/">
@@ -28,19 +28,19 @@
   "@id": "https://t3lmzz.github.io/chessical/#software",
   "name": "Chessical",
   "alternateName": "Chessical chess engine",
-  "description": "A free, open-source UCI chess engine for Windows, written in C++. Every completed depth reports exactly the score of a plain minimax search, found with alpha-beta, an exact hash table and cooperating threads. The evaluation is a small neural network trained on its own games.",
+  "description": "A free, open-source UCI chess engine for Windows, written in C++. A selective playing search looks far ahead and chooses the move. A mate solver and an exact full-width search check it, so that no mate and no win of material within the depth it shows is overlooked. Its neural networks were trained only on games it played against itself.",
   "disambiguatingDescription": "The UCI chess engine in C++ by t3lmzZ, based on Leorik 1.0. Not related to the JavaScript chess app, the itch.io game or the music service of the same name.",
   "image": "https://t3lmzz.github.io/chessical/chessical-chess-engine.jpg",
   "applicationCategory": "GameApplication",
   "applicationSubCategory": "Chess engine",
   "operatingSystem": "Windows",
-  "softwareVersion": "2.0",
+  "softwareVersion": "2.1",
   "datePublished": "2026-12-20",
-  "dateModified": "2026-12-31",
+  "dateModified": "2027-01-01",
   "releaseNotes": "https://github.com/t3lmzZ/chessical/releases/latest",
   "url": "https://t3lmzz.github.io/chessical/",
   "downloadUrl": "https://github.com/t3lmzZ/chessical/releases/latest/download/chessical.exe",
-  "fileSize": "4.2 MB",
+  "fileSize": "11.5 MB",
   "license": "https://opensource.org/licenses/MIT",
   "isAccessibleForFree": true,
   "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
@@ -219,7 +219,7 @@ footer a{color:var(--wood-ink)}
       Chessical
     </a>
     <div class="links">
-      <a href="#exact">Exact</a>
+      <a href="#exact">The rule</a>
       <a href="#strength">Elo</a>
       <a href="#speed">Speed</a>
       <a href="#use">Use it</a>
@@ -231,7 +231,7 @@ footer a{color:var(--wood-ink)}
   <div class="wrap cols">
     <div>
       <h1>Chessical <span>Free UCI chess engine</span></h1>
-      <p class="lead">Chessical is an open-source chess engine for Windows. Every completed depth reports <strong>exactly the score of a plain minimax search</strong>, found with alpha-beta, an exact hash table and cooperating threads.</p>
+      <p class="lead">Chessical is an open-source chess engine for Windows. It looks far ahead, and a second, exact search checks it all the time: <strong>no mate and no win of material within the depth it shows is overlooked</strong>.</p>
       <div class="btns">
         <a class="btn main" href="https://github.com/t3lmzZ/chessical/releases/latest/download/chessical.exe">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0l-5-5m5 5l5-5M4 21h16"/></svg>
@@ -239,11 +239,11 @@ footer a{color:var(--wood-ink)}
         </a>
         <a class="btn ghost" href="https://github.com/t3lmzZ/chessical">Source on GitHub</a>
       </div>
-      <p class="meta">Version 2.0 by <a href="https://github.com/t3lmzZ" style="color:inherit">t3lmzZ</a> · 4.2 MB · any x86-64 CPU · free, MIT license</p>
+      <p class="meta">Version 2.1 by <a href="https://github.com/t3lmzZ" style="color:inherit">t3lmzZ</a> · 11.5 MB · any x86-64 CPU · free, MIT license</p>
     </div>
     <figure class="boardbox">
       <svg class="board" viewBox="0 0 480 480" role="img" aria-labelledby="bt"><title id="bt">Kiwipete test position, white to move; an arrow shows the best move Bxa6</title><defs><pattern id="chk" width="120" height="120" patternUnits="userSpaceOnUse"><rect x="60" width="60" height="60" fill="var(--sq-d)"/><rect y="60" width="60" height="60" fill="var(--sq-d)"/></pattern><marker id="ah" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="3.2" markerHeight="3.2" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--arrow)"/></marker></defs><rect width="480" height="480" fill="var(--sq-l)"/><rect width="480" height="480" fill="url(#chk)"/><rect x="240" y="360" width="60" height="60" fill="var(--arrow)" opacity=".28"/><rect x="0" y="120" width="60" height="60" fill="var(--arrow)" opacity=".28"/><text class="co" x="4" y="15" fill="var(--sq-d)">8</text><text class="co" x="4" y="75" fill="var(--sq-l)">7</text><text class="co" x="4" y="135" fill="var(--sq-d)">6</text><text class="co" x="4" y="195" fill="var(--sq-l)">5</text><text class="co" x="4" y="255" fill="var(--sq-d)">4</text><text class="co" x="4" y="315" fill="var(--sq-l)">3</text><text class="co" x="4" y="375" fill="var(--sq-d)">2</text><text class="co" x="4" y="435" fill="var(--sq-l)">1</text><text class="co" x="56" y="476" text-anchor="end" fill="var(--sq-l)">a</text><text class="co" x="116" y="476" text-anchor="end" fill="var(--sq-d)">b</text><text class="co" x="176" y="476" text-anchor="end" fill="var(--sq-l)">c</text><text class="co" x="236" y="476" text-anchor="end" fill="var(--sq-d)">d</text><text class="co" x="296" y="476" text-anchor="end" fill="var(--sq-l)">e</text><text class="co" x="356" y="476" text-anchor="end" fill="var(--sq-d)">f</text><text class="co" x="416" y="476" text-anchor="end" fill="var(--sq-l)">g</text><text class="co" x="476" y="476" text-anchor="end" fill="var(--sq-d)">h</text><text class="pc b" x="30" y="32">&#9820;</text><text class="pc b" x="270" y="32">&#9818;</text><text class="pc b" x="450" y="32">&#9820;</text><text class="pc b" x="30" y="92">&#9823;&#65038;</text><text class="pc b" x="150" y="92">&#9823;&#65038;</text><text class="pc b" x="210" y="92">&#9823;&#65038;</text><text class="pc b" x="270" y="92">&#9819;</text><text class="pc b" x="330" y="92">&#9823;&#65038;</text><text class="pc b" x="390" y="92">&#9821;</text><text class="pc b" x="30" y="152">&#9821;</text><text class="pc b" x="90" y="152">&#9822;</text><text class="pc b" x="270" y="152">&#9823;&#65038;</text><text class="pc b" x="330" y="152">&#9822;</text><text class="pc b" x="390" y="152">&#9823;&#65038;</text><text class="pc w" x="210" y="212">&#9823;&#65038;</text><text class="pc w" x="270" y="212">&#9822;</text><text class="pc b" x="90" y="272">&#9823;&#65038;</text><text class="pc w" x="270" y="272">&#9823;&#65038;</text><text class="pc w" x="150" y="332">&#9822;</text><text class="pc w" x="330" y="332">&#9819;</text><text class="pc b" x="450" y="332">&#9823;&#65038;</text><text class="pc w" x="30" y="392">&#9823;&#65038;</text><text class="pc w" x="90" y="392">&#9823;&#65038;</text><text class="pc w" x="150" y="392">&#9823;&#65038;</text><text class="pc w" x="210" y="392">&#9821;</text><text class="pc w" x="270" y="392">&#9821;</text><text class="pc w" x="330" y="392">&#9823;&#65038;</text><text class="pc w" x="390" y="392">&#9823;&#65038;</text><text class="pc w" x="450" y="392">&#9823;&#65038;</text><text class="pc w" x="30" y="452">&#9820;</text><text class="pc w" x="270" y="452">&#9818;</text><text class="pc w" x="450" y="452">&#9820;</text><line x1="270" y1="390" x2="39.9" y2="159.9" stroke="var(--arrow)" stroke-width="11" stroke-linecap="round" opacity=".9" marker-end="url(#ah)"/></svg>
-      <figcaption><strong>Kiwipete, white to move.</strong> Depth 10 on 16 threads in 0.52 s: score −1.19, best move Bxa6.<code>1. Bxa6 bxc3 2. Bxc3 exd5 3. Ng4 hxg2 4. Rg1 Nxg4 5. Bxg7 Rh4</code></figcaption>
+      <figcaption><strong>Kiwipete, white to move.</strong> A well-known position for testing chess engines. The arrow shows the best move, Bxa6.</figcaption>
     </figure>
   </div>
 </header>
@@ -252,58 +252,60 @@ footer a{color:var(--wood-ink)}
 <section class="band" id="exact">
   <div class="wrap cols">
     <div>
-      <h2>Every depth is the plain minimax value</h2>
-      <p>The search is full width. Nothing is skipped or shortened:</p>
+      <h2>No mate and no win of material is overlooked</h2>
+      <p>This is the rule Chessical follows, for everything within the depth it shows. Two searches work together:</p>
+      <ul class="rules">
+        <li>The <strong>playing search</strong> looks far ahead and chooses the move. To get there, it skips and shortens lines that look bad.</li>
+        <li>A <strong>mate solver</strong> and an <strong>exact search</strong> check it all the time. The exact search is full width and takes none of these shortcuts:</li>
+      </ul>
       <ul class="no">
         <li>no null move</li><li>no late move reductions</li><li>no futility pruning</li><li>no delta or SEE pruning</li><li>no extensions</li>
       </ul>
-      <p>The value of a position at depth <i>D</i> is the textbook one:</p>
-      <ul class="rules">
-        <li>negamax over all legal moves down to depth <i>D</i>, with quiescence search at the leaves;</li>
-        <li>checkmate scores <code>ply − 9999</code>, stalemate scores 0;</li>
-        <li>a position from the game history that comes up again inside the search is a draw.</li>
-      </ul>
-      <p>The hash table only ends a search with an entry that was searched to exactly the same remaining depth, under the same game history. Only the best move can differ from another exact search, and only among moves with the same score. (Positions are told apart by a 64-bit key; two different ones share a key less than once in 100 billion lookups.)</p>
+      <p>There is only this one mode, and nothing to switch on.</p>
+      <h3 class="sub">What the depth means</h3>
+      <p><code>depth</code> counts only what was checked completely. <code>seldepth</code> shows how far the playing search has looked. So the depth looks small in games, 4 to 5 on average in the rating games, although Chessical looks ahead much farther.</p>
+      <p>Depth 0 can appear too. Then the move was chosen by looking farther, and the exact check rates it a little lower.</p>
+      <p><code>go depth D</code> checks everything up to depth <i>D</i>, for any <i>D</i>. Large depths take time, as in version 2.0.</p>
     </div>
     <div>
-      <div class="term" role="region" aria-label="Output of the verify command">
-        <pre><span class="pr">&gt;</span> setoption name Threads value 16
-<span class="pr">&gt;</span> verify 8 3 0
-verify: 44 positions, 352 iterations checked, <span class="ok">0 mismatches</span>  (engine 0.99 s / 131723126 nodes, reference 242.53 s / 2796435227 nodes, 16 threads)</pre>
+      <div class="figs" style="margin-top:0">
+        <div class="fig key"><b>452</b><span>of 452 mates found, in 1 to 7 moves, always the shortest mate</span></div>
+        <div class="fig key"><b>148</b><span>of 148 wins of material found, 2 to 9 plies deep</span></div>
       </div>
-      <p class="note"><strong>Checked, not assumed.</strong> The built-in <code>verify</code> command compares every completed iteration with an independent, deliberately simple reference: plain alpha-beta without a hash table, and true minimax with no cutoffs at all for the low depths. This release passes: depth 7 on all 44 positions with 1, 12 and 16 threads, depth 8 on all of them with 16, and depth 9 on 14 of them with 12.</p>
-      <p class="note">Because it never prunes, Chessical reaches lower depths in the same time than engines that do. It is built for exact values at a given depth: checking other engines, teaching, experiments. <a href="exact-alpha-beta/#changed">How often pruning changes the score</a></p>
+      <p class="note"><strong>Tested.</strong> Each puzzle was searched at exactly the depth it needs. A separate test program also compared tens of thousands of positions with a simple full-width search: no missed mate, no missed win of material. The built-in <code>verify</code> command still proves the exact search against a plain reference search.</p>
+      <p class="note"><strong>What changed since version 2.0.</strong> Up to 2.0, the score of every completed depth was exactly that of a plain minimax search. Since 2.1, the score in quiet positions comes from the playing search, which looks deeper. Mates and wins of material keep the guarantee. If you need the pure minimax score of every depth, use <a href="https://github.com/t3lmzZ/chessical/releases/tag/v2.0">version 2.0</a>. It stays available. <a href="exact-alpha-beta/#changed">How often pruning changes the score</a></p>
+      <p class="note"><strong>Known limits.</strong> Positions are told apart by a 64-bit key; two different ones share a key less than once in 100 billion lookups. If the 50-move rule forbids a mate that the exact search sees, <code>go depth D</code> ends with a smaller depth and says so. The mate solver goes up to 20 moves.</p>
     </div>
   </div>
 </section>
 
 <section class="band alt" id="strength">
   <div class="wrap">
-    <h2>540 to 620 Elo stronger than the original</h2>
-    <p class="lead">Leorik 1.0 is the original C# engine that Chessical is based on. Both search every move to full depth. Chessical gets deeper in the same time, and since version 2.0 it also judges positions better.</p>
+    <h2>About 3635 on the CCRL Blitz scale</h2>
+    <p class="lead">This is our own measurement and an estimate, not an official CCRL rating. Leorik 1.0 is the original C# engine that Chessical is based on.</p>
     <div class="pair">
       <div class="chart">
         <h3>Rating</h3>
-        <p class="cap">CCRL Blitz scale, 1 thread. Lines show the 95% range.</p>
-        <div class="dots" role="img" aria-label="CCRL Blitz rating with 95% range: Leorik 1.0 2100 plus or minus 20, Chessical 2.0 2715 (2660 to 2770)">
+        <p class="cap">CCRL Blitz scale, 1 thread. Leorik's rating is from CCRL, Chessical's is our own estimate. The lines show the uncertainty, for Chessical from chance only.</p>
+        <div class="dots" role="img" aria-label="Rating on the CCRL Blitz scale: Leorik 1.0 2100 plus or minus 20, from CCRL; Chessical 2.1 3635 (3605 to 3668), own estimate">
           <span class="lab">Leorik 1.0 (C#)</span>
-          <span class="dtrk" style="--n:8"><span class="err s2" style="left:10.00%;width:5.00%"></span><span class="dot s2" style="left:12.50%"></span><span class="dval" style="left:12.50%">2100</span></span>
-          <span class="lab">Chessical 2.0</span>
-          <span class="dtrk" style="--n:8"><span class="err s1" style="left:82.50%;width:13.75%"></span><span class="dot s1" style="left:89.38%"></span><span class="dval" style="left:89.38%">2715</span></span>
+          <span class="dtrk" style="--n:6"><span class="err s2" style="left:4.44%;width:2.22%"></span><span class="dot s2" style="left:5.56%"></span><span class="dval" style="left:5.56%">2100</span></span>
+          <span class="lab">Chessical 2.1</span>
+          <span class="dtrk" style="--n:6"><span class="err s1" style="left:89.17%;width:3.50%"></span><span class="dot s1" style="left:90.83%"></span><span class="dval" style="left:90.83%">3635</span></span>
           <span class="gap"></span>
-          <span class="axis"><span style="left:0.00%">2000</span><span style="left:12.50%">2100</span><span style="left:25.00%">2200</span><span style="left:37.50%">2300</span><span style="left:50.00%">2400</span><span style="left:62.50%">2500</span><span style="left:75.00%">2600</span><span style="left:87.50%">2700</span><span style="left:100.00%">2800</span></span>
+          <span class="axis"><span style="left:0.00%">2000</span><span style="left:16.67%">2300</span><span style="left:33.33%">2600</span><span style="left:50.00%">2900</span><span style="left:66.67%">3200</span><span style="left:83.33%">3500</span><span style="left:100.00%">3800</span></span>
         </div>
       </div>
       <div class="chart">
-        <h3>Head to head</h3>
-        <p class="cap">96 games, 1 thread each, same time for both: Chessical scores 95.8%, a lead of about 540 Elo.</p>
-        <div class="wdl" role="img" aria-label="Chessical 2.0 against Leorik 1.0: 88 wins, 8 draws, 0 losses">
-          <span class="w" style="flex:88"></span><span class="d" style="flex:8"></span>
+        <h3>The rating games</h3>
+        <p class="cap">192 games against six engines with CCRL Blitz ratings of 3319 to 3576, 1 thread each: Chessical scores 75.0%.</p>
+        <div class="wdl" role="img" aria-label="Chessical 2.1 against six engines: 99 wins, 90 draws, 3 losses">
+          <span class="w" style="flex:99"></span><span class="d" style="flex:90"></span><span class="l" style="flex:3"></span>
         </div>
-        <p class="wdlkey"><span><i class="sw s1"></i> <b>88</b> won by Chessical</span><span><i class="sw n"></i> <b>8</b> drawn</span><span><i class="sw s2"></i> <b>0</b> won by Leorik</span></p>
+        <p class="wdlkey"><span><i class="sw s1"></i> <b>99</b> won</span><span><i class="sw n"></i> <b>90</b> drawn</span><span><i class="sw s2"></i> <b>3</b> lost</span></p>
       </div>
     </div>
-    <p class="note" style="margin-top:22px">Leorik 1.0's rating is the one the <a href="https://computerchess.org.uk/ccrl/404/">CCRL Blitz list</a> publishes. Chessical's comes from 296 games (30 openings) against five engines with CCRL ratings from 2528 to 2726, 57 to 60 against each. It scored 64.7%. The conditions follow CCRL's: 1 thread, 128 MB hash, no pondering, and the time for 2 minutes + 1 second per move on CCRL's reference computer (about 146 s + 1.2 s on this one). The range covers chance, the uncertainty of the opponents' ratings and the differences between opponents. Four more games were left out because the opponent exceeded its time by less than a tenth of a second. The head-to-head games were played separately under the same conditions.</p>
+    <p class="note" style="margin-top:22px">Leorik 1.0's rating is the one the <a href="https://computerchess.org.uk/ccrl/404/">CCRL Blitz list</a> publishes. Chessical's comes from 32 games each against Berserk 8.5, Berserk 7, Leorik 3.2, Berserk 4.4.0, Zahak 10.0 and Weiss 2.0. The conditions: 1 thread each, 64 MB hash, no pondering, 60 seconds + 0.6 seconds per move, on an Intel Core i5-13450HX. The range of 3605 to 3668 covers chance only. These games are shorter than CCRL's (2 minutes + 1 second), so an official rating can differ.</p>
   </div>
 </section>
 
@@ -311,58 +313,40 @@ verify: 44 positions, 352 iterations checked, <span class="ok">0 mismatches</spa
   <div class="wrap cols">
     <div>
       <h2>It learned to judge from its own games</h2>
-      <p>At the end of every line, the evaluation judges the position. Since version 2.0, Chessical has its own: a value for every piece on every square, plus a small neural network with 256 neurons for each side.</p>
-      <p>All its numbers were learned from 74 million positions of almost a million games that Chessical played against itself. The first of them were still played with the evaluation of version 1.1, the later ones by ever stronger versions of the network. No games of other engines and no other data were used.</p>
+      <p>At the end of every line, a neural network judges the position. Each of the two searches has its own.</p>
+      <p>The networks were trained only on games that Chessical played against itself, and on positions from these games that its own networks and searches judged. No games, networks or data of other engines were used.</p>
+      <p>They are part of <code>chessical.exe</code> and run on the processor. There is nothing to install and no graphics card is needed.</p>
     </div>
     <div>
-      <p><strong>Still exact.</strong> The network calculates in whole numbers, so every processor gets the same score for the same position. Its influence is limited to 1.5 pawns. For most moves at the end of a line, the piece values alone therefore show that they can't matter, and the network doesn't even have to be asked. <code>verify</code> adds up every evaluation from scratch and finds the same minimax scores.</p>
-      <p>The network is part of <code>chessical.exe</code> and runs on the processor. There is nothing to install and no graphics card is needed.</p>
+      <p><strong>Playing search.</strong> Its network has 512 neurons for each side and tells 8 areas for the own king apart. It has 640 rows of output weights. Who attacks whom on the board decides which row is used.</p>
+      <p><strong>Exact search.</strong> Its network has 512 neurons for each side, 4 king areas and 8 sets of output weights. Its influence is limited to 300 centipawns, or 3 pawns. A tiny second network sees attacks. Version 2.0 had 256 neurons and a limit of 150 centipawns.</p>
     </div>
   </div>
 </section>
 
 <section class="band alt" id="speed">
   <div class="wrap">
-    <h2>Up to 35 times as fast as the original</h2>
-    <p class="lead">Time to search the same five positions to the same depth. Leorik 1.0 searches with one thread, Chessical with as many as the computer has.</p>
-    <div class="figs">
-      <div class="fig key"><b>35×</b><span>as fast as Leorik 1.0, using 16 threads</span></div>
-      <div class="fig"><b>4.2×</b><span>as fast, using a single thread</span></div>
+    <h2>About 1.1 million positions per second</h2>
+    <p class="lead">That is the speed of a single thread on a small (efficiency) core of an Intel Core i5-13450HX. Chessical can use many threads at once.</p>
+    <div class="figs" style="margin-bottom:0">
+      <div class="fig key"><b>1.1 M</b><span>positions per second with 1 thread on a small core</span></div>
+      <div class="fig"><b>4</b><span>CPU levels in one file, the right one is chosen at the start</span></div>
+      <div class="fig"><b>11.5 MB</b><span>for the whole engine, networks included</span></div>
     </div>
-    <div class="chart" role="group" aria-label="Time to reach the same depth; shorter is faster">
-      <p class="cap">Seconds to finish depth 10 on five test positions; shorter is faster.</p>
-      <div class="legend"><span><i class="sw s1"></i>Chessical 2.0</span><span><i class="sw s2"></i>Leorik 1.0 (C#)</span></div>
-      <div class="row wide"><span class="lab">Leorik 1.0</span><span class="trk"><span class="bar s2" style="width:100%" tabindex="0" data-tip="Leorik 1.0 (C#) · 1 thread · 93.1 s"></span></span><span class="val">93.1 s</span></div>
-      <div class="row wide"><span class="lab">Chessical, 1 thread</span><span class="trk"><span class="bar s1" style="width:23.74%" tabindex="0" data-tip="Chessical 2.0 · 1 thread · 22.1 s"></span></span><span class="val">22.1 s</span></div>
-      <div class="row wide"><span class="lab">Chessical, 16 threads</span><span class="trk"><span class="bar s1" style="width:2.86%" tabindex="0" data-tip="Chessical 2.0 · 16 threads · 2.7 s"></span></span><span class="val">2.7 s</span></div>
-      <details>
-        <summary>Show the numbers as a table</summary>
-        <div class="scroll">
-          <table>
-            <thead><tr><th>Engine</th><th>Threads</th><th>Time to depth 10</th><th>Speed against Leorik 1.0</th></tr></thead>
-            <tbody>
-              <tr><td>Leorik 1.0 (C#)</td><td>1</td><td>93.1 s</td><td>1×</td></tr>
-              <tr><td>Chessical 2.0</td><td>1</td><td>22.1 s</td><td>4.2×</td></tr>
-              <tr><td>Chessical 2.0</td><td>16</td><td>2.7 s</td><td>35×</td></tr>
-            </tbody>
-          </table>
-        </div>
-      </details>
-    </div>
-    <p class="note" style="margin-top:18px">Measured on an Intel Core i5-13450HX (6 performance + 4 efficiency cores, 16 threads) under Windows 11. Hash 256 MB with one thread, 1 GB with 16.</p>
+    <p class="note" style="margin-top:28px">Since version 2.1, the depth counts only what was checked completely. So the time to reach a depth can't be compared with version 2.0 or with other engines.</p>
   </div>
 </section>
 
 <section class="band" id="how">
   <div class="wrap">
-    <h2>Faster without searching less</h2>
-    <p class="lead">Every one of these only changes how the same minimax value is found, never the value.</p>
+    <h2>Look far ahead, then check</h2>
+    <p class="lead">The playing search finds good moves quickly. The mate solver and the exact search make sure that it overlooks nothing within the depth shown.</p>
     <div class="how">
-      <div><h3>An exact hash table</h3><p>Lock-free, with 64-byte buckets of four entries. A stored bound only decides a node searched to the same remaining depth.</p></div>
-      <div><h3>Threads that cooperate</h3><p>In the spirit of ABDADA, threads defer subtrees another thread is searching, leave a subtree once another thread has finished one of its ancestors, and share the best score at principal-variation nodes.</p></div>
-      <div><h3>Only moves that can matter</h3><p>At the end of a line, the side to move is often too far behind for most captures to change the result. An exact bound rules those out before they are generated, and in check only moves that can end the check are tried.</p></div>
-      <div><h3>Ready at once</h3><p>The threads live as long as the engine: a search with 16 threads starts in about 0.1 ms, a new game costs nothing, and the hash table is only allocated when it is needed.</p></div>
-      <div><h3>Hidden memory latency</h3><p>Hash buckets are prefetched before they are needed: siblings two moves ahead, and the first grandchild of the next sibling.</p></div>
+      <div><h3>The playing search</h3><p>It is selective: null move, late move reductions, futility and other pruning, singular extensions and so on. So it looks far ahead, and it takes more time when the best move changes.</p></div>
+      <div><h3>The mate solver</h3><p>It looks only for mates, up to 20 moves deep. With <code>go mate n</code> you can ask it directly. It tries every move, so its answer is certain.</p></div>
+      <div><h3>The exact search</h3><p>It shortens no line. It leaves out only moves that provably can't change the result, and a stored result only counts for the same remaining depth.</p></div>
+      <div><h3>Threads that cooperate</h3><p>In the exact search, in the spirit of ABDADA, threads defer subtrees another thread is searching, leave a subtree once another thread has finished one of its ancestors, and share the best score at principal-variation nodes.</p></div>
+      <div><h3>Memory ready in time</h3><p>The exact search fetches entries of the hash table from memory before they are needed, so it waits less.</p></div>
       <div><h3>One file for every CPU</h3><p>Four instruction-set levels in one executable, chosen at start-up, and a profile-guided optimized build.</p></div>
     </div>
     <p class="more"><a href="exact-alpha-beta/">Which alpha-beta speedups keep the exact minimax score?</a> Measurements for each technique.</p>
@@ -407,8 +391,9 @@ verify: 44 positions, 352 iterations checked, <span class="ok">0 mismatches</spa
     <div>
       <h3 class="sub" style="margin-top:0">Console commands</h3>
       <dl class="cmds">
-        <dt><code>bench [depth] [all]</code></dt><dd>searches 5 positions (<code>all</code>: the 44 of the verify suite) and prints nodes and time</dd>
-        <dt><code>verify [depth] [minimaxDepth] [keepHash] [first] [count]</code></dt><dd>checks every completed iteration against the reference search; default <code>verify 6 3 0</code></dd>
+        <dt><code>go mate n</code></dt><dd>looks for a mate in n moves; the solver tries every move, so its answer is certain</dd>
+        <dt><code>bench [depth] [all] [checker]</code></dt><dd>searches 5 positions (<code>all</code>: the 44 of the verify suite) and prints nodes and time; <code>checker</code> measures the exact search alone</dd>
+        <dt><code>verify [depth] [minimaxDepth] [keepHash] [first] [count]</code></dt><dd>checks every completed depth of the exact search against a plain reference search; default <code>verify 6 3 0</code></dd>
         <dt><code>perft N</code></dt><dd>counts the leaf nodes of the move tree to depth N</dd>
         <dt><code>wait</code></dt><dd>waits until the running search has finished, for scripts</dd>
       </dl>
@@ -422,7 +407,7 @@ verify: 44 positions, 352 iterations checked, <span class="ok">0 mismatches</spa
       <h2>Build it yourself</h2>
       <p>You need GCC 12 or newer. On Windows, install <a href="https://www.msys2.org/">MSYS2</a>, open the "MSYS2 UCRT64" shell once and install the compiler:</p>
       <div class="code"><div class="bar2"><span>MSYS2 UCRT64 shell</span><button class="copy" type="button">Copy</button></div><pre>pacman -S mingw-w64-ucrt-x86_64-gcc</pre></div>
-      <p>Then build in PowerShell, in the folder with <code>chessical.cpp</code>. The profile-guided build takes about a minute and gives a 5–10% faster engine; <code>-Verify</code> also runs <code>verify 7 3 0</code> afterwards.</p>
+      <p>Then build in PowerShell, in the folder with <code>chessical.cpp</code>. The profile-guided build takes about three minutes; <code>-Verify</code> also runs <code>verify 7 3 0</code> afterwards.</p>
       <div class="code"><div class="bar2"><span>PowerShell</span><button class="copy" type="button">Copy</button></div><pre>.\build.ps1 -Verify</pre></div>
       <p>Or a plain build without the script:</p>
       <div class="code"><div class="bar2"><span>Any shell</span><button class="copy" type="button">Copy</button></div><pre>g++ -std=c++20 -O3 -DNDEBUG -static -pthread chessical.cpp -o chessical.exe</pre></div>
@@ -430,7 +415,7 @@ verify: 44 positions, 352 iterations checked, <span class="ok">0 mismatches</spa
     </div>
     <div>
       <h3 class="sub" style="margin-top:0">Instruction-set levels</h3>
-      <p class="note">The engine picks the fastest level the CPU can run and shows it in its name, for example <code>Chessical 2.0 [x86-64-v3+pext]</code>. To test another, start it with <code>--arch=x86-64-v2</code>.</p>
+      <p class="note">The engine picks the fastest level the CPU can run and shows it in its name, for example <code>Chessical 2.1 [x86-64-v3+pext]</code>. To test another, start it with <code>--arch=x86-64-v2</code>.</p>
       <div class="scroll">
         <table>
           <thead><tr><th>Level</th><th>CPUs</th></tr></thead>
@@ -453,10 +438,13 @@ verify: 44 positions, 352 iterations checked, <span class="ok">0 mismatches</spa
     <h2>Questions and answers</h2>
     <div class="qa">
       <div><h3>What is Chessical?</h3><p>Chessical is a free, open-source chess engine for Windows, written in C++. It works out moves and scores. A chess program such as Arena, Cute Chess, BanksiaGUI or En Croissant supplies the board and talks to it over the UCI protocol.</p></div>
-      <div><h3>How is it different from other chess engines?</h3><p>Most engines skip or shorten lines that look bad. Chessical never does. Its score for a completed depth is exactly the plain minimax score, and it is the same on every run, with one thread or sixteen.</p></div>
-      <div><h3>How strong is Chessical?</h3><p>About 2715 Elo on the CCRL Blitz scale with one thread, measured in 296 games (95% range 2660 to 2770). The strongest engines prune. They look much deeper in the same time and are far stronger.</p></div>
-      <div><h3>Does it use a neural network?</h3><p>Yes, a small one since version 2.0. It has 256 neurons for each side and was trained only on games that Chessical played against itself. It runs on the processor, and every completed depth is still the exact minimax score.</p></div>
-      <div><h3>What is it good for?</h3><p>For checking the search of another engine, for teaching how minimax and alpha-beta work, and for experiments that need the true score of a depth. It also plays normal games in any UCI chess program.</p></div>
+      <div><h3>How is it different from other chess engines?</h3><p>Strong engines skip or shorten lines that look bad, and they can miss something there. Chessical's playing search does that too, but an exact search without these shortcuts checks it all the time. So no mate and no win of material within the depth it shows is overlooked.</p></div>
+      <div><h3>Why does the depth look so small?</h3><p>Because it counts only what was checked completely. In the rating games it was 4 to 5 on average. The playing search looks much farther ahead; <code>seldepth</code> shows how far.</p></div>
+      <div><h3>How strong is Chessical?</h3><p>About 3635 on the CCRL Blitz scale with one thread (3605 to 3668, chance only). This is our own estimate from 192 games, not an official CCRL rating. <a href="#strength">How it was measured</a></p></div>
+      <div><h3>Is the score still the exact minimax score?</h3><p>Not in quiet positions. There it comes from the playing search, which looks deeper. Mates and wins of material within the depth are still found. If you need the pure minimax score of every depth, use <a href="https://github.com/t3lmzZ/chessical/releases/tag/v2.0">version 2.0</a>.</p></div>
+      <div><h3>Does it use a neural network?</h3><p>Yes, one for the playing search and one for the exact search, plus a tiny one that sees attacks. They were trained only on games that Chessical played against itself and run on the processor.</p></div>
+      <div><h3>What is it good for?</h3><p>For playing and for analysing games in any UCI chess program, and for solving mate puzzles: <code>go mate n</code> gives a certain answer. For teaching plain minimax, version 2.0 fits better.</p></div>
+      <div><h3>Do I have to choose a mode?</h3><p>No. There is only one mode, and it always follows the rule. You can set the hash table size, the number of threads and the time kept back for each move.</p></div>
       <div><h3>Is it free?</h3><p>Yes. It is open source under the MIT License, and it works offline.</p></div>
       <div><h3>Does it run on Mac, Linux or phones?</h3><p>No, only on 64-bit Windows with an Intel or AMD processor. The source also has code for Linux, but that hasn't been tested.</p></div>
       <div><h3>Why does Windows warn about the file?</h3><p>The program isn't signed, so Windows may show a warning before the first start. The SHA-256 checksum on the <a href="https://github.com/t3lmzZ/chessical/releases/latest">release page</a> shows whether your file is the original. You can also <a href="#build">build it yourself</a>.</p></div>
@@ -468,7 +456,7 @@ verify: 44 positions, 352 iterations checked, <span class="ok">0 mismatches</spa
 <section class="band" id="credits">
   <div class="wrap credit">
     <h2>Built on Leorik</h2>
-    <p>Chessical started as a C++ port of <a href="https://github.com/lithander/Leorik">Leorik</a> 1.0, a C# engine by Thomas Jahn. The board code, the move generator, the quiescence search and parts of the time control are based on Thomas Jahn's work, and so was the evaluation up to version 1.1. The speed work, the parallel search, the verification and the evaluation of version 2.0 were added in Chessical. t3lmzZ wrote the C++ code in collaboration with an AI (Claude).</p>
+    <p>Chessical started as a C++ port of <a href="https://github.com/lithander/Leorik">Leorik</a> 1.0, a C# engine by Thomas Jahn. The board code, the move generator, the quiescence search and parts of the time control are based on Thomas Jahn's work, and so was the evaluation up to version 1.1. The speed work, the parallel search, the verification, the neural networks, the playing search and the mate solver were added in Chessical. t3lmzZ wrote the C++ code in collaboration with an AI (Claude).</p>
     <p>Chessical is free software under the <a href="https://github.com/t3lmzZ/chessical/blob/main/LICENSE">MIT License</a>. Thomas Jahn <a href="https://github.com/lithander/Leorik/issues/21#issuecomment-8238385379">gave permission</a> to use the code from Leorik 1.0 under this license.</p>
   </div>
 </section>
@@ -476,7 +464,7 @@ verify: 44 positions, 352 iterations checked, <span class="ok">0 mismatches</spa
 
 <footer class="band">
   <div class="wrap">
-    <span>Chessical 2.0 by <a href="https://t3lmzz.github.io/">t3lmzZ</a> · MIT License</span>
+    <span>Chessical 2.1 by <a href="https://t3lmzz.github.io/">t3lmzZ</a> · MIT License</span>
     <span><a href="exact-alpha-beta/">Exact alpha-beta</a> · <a href="https://github.com/t3lmzZ/chessical">Source on GitHub</a> · <a href="https://github.com/t3lmzZ/chessical/releases">Releases</a> · <a href="https://github.com/lithander/Leorik">Leorik</a></span>
   </div>
 </footer>

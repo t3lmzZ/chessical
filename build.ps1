@@ -61,8 +61,8 @@ try {
     else {
         Write-Host "1/3 compiling the instrumented engine ..."
         Invoke-Compiler @("-fprofile-generate", "-fprofile-update=atomic")
-        Write-Host "2/3 training run (bench positions, 1 and 4 threads) ..."
-        "setoption name Threads value 1`nbench 9`nbench 7 all`nsetoption name Threads value 4`nbench 8`nquit`n" | .\chessical.exe | Out-Null
+        Write-Host "2/3 training run (bench positions, the playing search and the one that checks it, 1 and 4 threads) ..."
+        "setoption name Threads value 1`nbench 9 checker`nbench 7 all checker`nsetoption name Threads value 4`nbench 8 checker`nsetoption name Threads value 1`nbench 14 all`nsetoption name Threads value 4`nbench 13`nquit`n" | .\chessical.exe | Out-Null
         if (-not (Test-Path "chessical.gcda")) { throw "the training run wrote no profile data (chessical.gcda)" }
         Write-Host "3/3 compiling the optimized engine ..."
         Invoke-Compiler @("-fprofile-use", "-fprofile-partial-training", "-Werror=missing-profile")
