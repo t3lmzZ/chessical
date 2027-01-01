@@ -133,6 +133,6 @@ Then sign out and in again. The line `info string Hash 1024 MB, large pages yes`
 
 Chessical started as a C++ port of [Leorik](https://github.com/lithander/Leorik) 1.0, a C# engine by Thomas Jahn. The board code, the move generator, the quiescence search and parts of the time control are based on Thomas Jahn's work, and so was the evaluation up to version 1.1. The speed work, the parallel search, the verification and the evaluation of version 2.0 were added in Chessical. t3lmzZ wrote the C++ code in collaboration with an AI (Claude).
 
-Released under the MIT License, see [LICENSE](LICENSE).
+Released under the MIT License, see [LICENSE](LICENSE). Thomas Jahn [gave permission](https://github.com/lithander/Leorik/issues/21#issuecomment-8238385379) to use the code from Leorik 1.0 under this license.
 
 Other projects called Chessical, among them a JavaScript chess app, a game on itch.io and a music service, are not related to this engine.
