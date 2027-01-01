@@ -16,6 +16,17 @@ The selective search (UCI option `Search` = `Strong`), its measurements and what
 - **Against version 2.0 (2715 on the CCRL Blitz scale): 277 wins, 15 draws, 8 losses**, 2 s + 20 ms, +505 Elo (+443 to +599). Such a large difference says little about the CCRL scale: it still has to be measured against engines around 3000.
 - Nothing here is released.
 
+## One mode since 1 January 2027
+
+The user decided: from 2.1 on Chessical has one mode and no switch, and it follows the rule: every mate and every win of material within the depth shown is found.
+
+- The options `Search` and `Safety Net` are gone. The playing search (called strong mode below) is always checked by the exact search and the mate solver. `bench ... checker` measures the exact search alone.
+- "depth" is the checked depth, "seldepth" how far the playing search has looked. `go depth D` checks everything up to D, for any D.
+- Puzzles at exactly the depth they need: 452 of 452 mates (1 to 7 moves) and 148 of 148 wins of material (2 to 9 plies). `tools/attack/rule.cpp` compares with a plain recursion on random positions. It found two faults, both repaired: mates near the 50-move limit, and promotions that mate through the square the pawn has left.
+- Against the version before, 1 s + 10 ms: -13 (-35 to +10) in 360 games and +1 (-21 to +23) in 388 games.
+- Known limit: if the 50-move rule forbids a mate that the exact search sees, `go depth D` shows a smaller depth than D.
+- `tools/embed.cpp` replaces embed.py where there is no Python.
+
 ## Handover of 31 December, 13:10 UTC
 
 The cloud session stops here, the user's PC goes on. Everything it needs is in `tools/cloud`: the scripts as they were used (their paths are those of the cloud machine), the numbers (`numbers.x1` is what the code has, `p11.txt` the state of the tuning), puzzles, and five networks (`networks/*.cbn.xz`, `cbn2flt.py` makes a start for the trainer out of them). The networks can go once the PC has them.

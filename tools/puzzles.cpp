@@ -3,13 +3,14 @@
 //   g++ -std=c++20 -O2 -DNDEBUG -DCHESSICAL_DEV -pthread puzzles.cpp -o puzzles        (Windows: add -static)
 //
 // Every search for puzzles ends after 50 seconds (environment variable PUZZLE_SECONDS).
-//   puzzles mates <a.gam> <out> <moves at most> <positions> <seed> [score at least]   positions of games in which the side to move mates by force. The engine's
+//   puzzles mates <a.gam> <out> <moves at most> <positions> <seed> [score at least] [moves at least]   positions of games in which the side to move mates by force. The engine's
 //             solver finds them. Up to mate in 4 a second one, as simple as possible, has to give the same answer
-//   puzzles wins <a.gam> <out> <depth at most> <positions> <seed>      positions in which a full minimax search (exact mode) wins at least 200 centipawns that a
+//   puzzles wins <a.gam> <out> <depth at most> <positions> <seed> [depth at least] [pieces at most]      positions in which a full minimax search (exact mode) wins at least 200 centipawns that a
 //             search of one ply doesn't see, and the first depth that sees it (and all later ones, too)
 //   puzzles solver <a.gam> <moves at most> <positions> <seed> [score at least]    the engine's fast solver against the simple one: is the answer always the same?
 //   puzzles test <file> <Exact, Strong or Net> [extra plies] [every] [first]    (Net: strong mode with its safety net, as 'go depth' runs it. every: one puzzle of so many)
-//             Net@100, Strong@100: 100 milliseconds for each instead of a depth. PUZZLE_THREADS: so many threads. every puzzle is searched to the depth it needs (mate in n: 2n - 1 plies)
+//             Net@100, Strong@100: 100 milliseconds for each instead of a depth, Net#5000: 5000 nodes. Net then also counts the puzzles that the depth shown is enough for: all of
+//             them have to be solved. PUZZLE_THREADS: so many threads. every puzzle is searched to the depth it needs (mate in n: 2n - 1 plies)
 //             and not deeper. Mates: is the mate found, with the right number of moves? Wins: is the move chosen as good as the best one for the full search?
 // A puzzle file has one position per line: m or w, depth, moves (mates) or centipawns (wins), FEN
 #define main chessical_main
@@ -65,12 +66,12 @@ static std::string fenOf(const Board& b)
     return s + (ep < 0 ? " -" : std::string(" ") + (char)('a' + (ep & 7)) + (char)('1' + (ep >> 3))) + " 0 1";
 }
 
-struct Found { int score = 0; Move move; };                 // seen by the side to move
-static Found withNet(const std::string& fen, int depth, int ms)
+struct Found { int score = 0; Move move; int depth = 0; };                 // seen by the side to move
+static Found withNet(const std::string& fen, int depth, int ms, i64 nodes)
 {
-    g_engine->reset(); g_engine->setupPosition(fen); if (ms) g_engine->goMoveTime(ms, Searcher::MAX_PLY, INT64_MAX); else g_engine->goUnlimited(depth, INT64_MAX);
+    g_engine->reset(); g_engine->setupPosition(fen); if (ms) g_engine->goMoveTime(ms, Searcher::MAX_PLY, INT64_MAX); else if (nodes) g_engine->goUnlimited(Searcher::MAX_PLY, nodes); else g_engine->goUnlimited(depth, INT64_MAX);
     g_engine->waitForSearch();
-    return { g_engine->iterations.back().score, g_engine->iterations.back().best };
+    const auto& last = g_engine->iterations.back(); return { last.shown, last.best, last.checked };
 }
 static Found search(Searcher& s, const Board& b, bool strong, int depth)
 {
@@ -109,14 +110,16 @@ int main(int argc, char** argv)
     Ev::init(); TT::resize(64); static Searcher s; int n = 0, tried = 0;
     if (a.size() >= 5 && a[0] == "mates")
     {
-        FILE* out = std::fopen(a[2].c_str(), "w"); const int most = std::stoi(a[3]), want = std::stoi(a[4]), least = a.size() > 6 ? std::stoi(a[6]) : 500; std::vector<int> by(most + 1);
+        FILE* out = std::fopen(a[2].c_str(), "w"); const int most = std::stoi(a[3]), want = std::stoi(a[4]), least = a.size() > 6 ? std::stoi(a[6]) : 500, from = a.size() > 7 ? std::stoi(a[7]) : 1; std::vector<int> by(most + 1);
         positionsOf(a[1].c_str(), std::stoull(a[5]), [&](const Board& b, int score)
         {
             if (score < least) return false;
-            static MateSolver fast; static const std::function<bool()> never; HistorySet h; h.add(b.ZobristHash); fast.forget();
-            tried++; int k = 1; while (k <= most && !fast.mates(b, h, 0, k, never)) k++;
+            static MateSolver fast; HistorySet h; h.add(b.ZobristHash); fast.forget(); fast.nodes = 0;
+            const std::function<bool()> never = [&] { return most > 5 && fast.nodes > 20000000; };                  // (long mates: a few seconds for each position)
+            tried++; int k = 1; while (k <= most && !fast.mates(b, h, 0, k, never) && !fast.stopped) k++;
             if (k <= std::min(most, 4) && (!mates(b, k) || (k > 1 && mates(b, k - 1)))) { std::printf("the solvers don't agree: %s\n", fenOf(b).c_str()); std::exit(1); }
-            if (k <= most) { std::fprintf(out, "m %d %d %s\n", 2 * k - 1, k, fenOf(b).c_str()); by[k]++; n++; }
+            if (fast.stopped) k = most + 1;
+            if (k <= most && k >= from) { std::fprintf(out, "m %d %d %s\n", 2 * k - 1, k, fenOf(b).c_str()); by[k]++; n++; }
             return n >= want;
         });
         std::fclose(out); std::printf("%d mates in %d positions:", n, tried); for (int k = 1; k <= most; k++) std::printf(" in %d: %d", k, by[k]); std::printf("\n");
@@ -141,14 +144,14 @@ int main(int argc, char** argv)
     }
     else if (a.size() >= 6 && a[0] == "wins")
     {
-        FILE* out = std::fopen(a[2].c_str(), "w"); const int most = std::stoi(a[3]), want = std::stoi(a[4]); std::vector<int> by(most + 1);
+        FILE* out = std::fopen(a[2].c_str(), "w"); const int most = std::stoi(a[3]), want = std::stoi(a[4]), from = a.size() > 6 ? std::stoi(a[6]) : 2, pieces = a.size() > 7 ? std::stoi(a[7]) : 32; std::vector<int> by(most + 1);
         positionsOf(a[1].c_str(), std::stoull(a[5]), [&](const Board& b, int score)
         {
-            if (std::abs(score) > 1500) return false;
+            if (std::abs(score) > 1500 || std::popcount(b.White | b.Black) > pieces) return false;
             tried++; TT::newGame(); HistorySet h; h.add(b.ZobristHash); s.reset(b, h, false); std::vector<int> e(1, 0);
-            while (s.depth < most) { s.searchDeeper(); e.push_back(b.SideToMove * s.score); }
+            while (s.depth < most) { s.searchDeeper(); e.push_back(b.SideToMove * s.score); if (s.depth == from - 1 && from > 2 && e.back() >= e[1] + 200) return false; }
             int d = most; while (d > 1 && e[d - 1] >= e[1] + 200) d--;
-            if (e[most] < e[1] + 200 || d < 2 || Ev::isCheckmate(e[most])) return false;
+            if (e[most] < e[1] + 200 || d < from || Ev::isCheckmate(e[most])) return false;
             std::fprintf(out, "w %d %d %s\n", d, e[d], fenOf(b).c_str()); by[d]++; n++;
             return n >= want;
         });
@@ -157,26 +160,43 @@ int main(int argc, char** argv)
     else if (a.size() >= 3 && a[0] == "test")
     {
         FILE* in = std::fopen(a[1].c_str(), "r"); if (!in) return 1;
-        const size_t mark = a[2].find('@'); const int ms = mark == std::string::npos ? 0 : std::stoi(a[2].substr(mark + 1)); const std::string mode = a[2].substr(0, mark);
-        const bool strong = mode == "Strong", net = mode == "Net" || ms > 0; const int extra = a.size() > 3 ? std::stoi(a[3]) : 0, every = a.size() > 4 ? std::stoi(a[4]) : 1, offset = a.size() > 5 ? std::stoi(a[5]) : 0; int number = 0;
-        if (net) { g_silent = true; g_engine = new Engine(); g_engine->threads = std::getenv("PUZZLE_THREADS") ? std::atoi(std::getenv("PUZZLE_THREADS")) : 1; g_engine->strong = mode != "Exact"; g_engine->safetyNet = mode == "Net"; g_engine->init(); } char line[256]; std::map<int, std::pair<int, int>> by; int longer = 0; const auto t0 = std::chrono::steady_clock::now(); int shown = 0;
+        const size_t mark = a[2].find_first_of("@#"); const bool limited = mark != std::string::npos; const int limit = limited ? std::stoi(a[2].substr(mark + 1)) : 0, ms = limited && a[2][mark] == '@' ? limit : 0, count = ms ? 0 : limit; const std::string mode = a[2].substr(0, mark);
+        const bool strong = mode == "Strong", net = mode == "Net" || mode == "Exact" || limited; const int extra = a.size() > 3 ? std::stoi(a[3]) : 0, every = a.size() > 4 ? std::stoi(a[4]) : 1, offset = a.size() > 5 ? std::stoi(a[5]) : 0; int number = 0;
+        if (net) { g_silent = true; g_engine = new Engine(); g_engine->threads = std::getenv("PUZZLE_THREADS") ? std::atoi(std::getenv("PUZZLE_THREADS")) : 1; g_engine->strong = mode != "Exact"; g_engine->unchecked = mode == "Strong"; g_engine->init(); } char line[256]; std::map<int, std::pair<int, int>> by; int longer = 0, within = 0, broken = 0, falseMates = 0; double plies = 0; std::map<int, int> depths; const auto t0 = std::chrono::steady_clock::now(); int shown = 0;
         while (std::fgets(line, sizeof line, in))
         {
             char kind; int depth, value, at = 0; if (std::sscanf(line, "%c %d %d %n", &kind, &depth, &value, &at) != 3) continue;
             std::string fen(line + at); while (!fen.empty() && fen.back() < 32) fen.pop_back();
             if (number++ % every != offset) continue;
             Board b; if (!boardFromFen(fen, b)) continue;
-            TT::newGame(); const Found f = net ? withNet(fen, depth + extra, ms) : search(s, b, strong, depth + extra); bool good;
+            TT::newGame(); const Found f = net ? withNet(fen, depth + extra, ms, count) : search(s, b, strong, depth + extra); bool good;
             if (kind == 'm') good = f.score > 0 && Ev::isCheckmate(f.score) && Ev::mateDistance(f.score) == value;
             else { Board x; x.play(b, f.move); static Searcher other; TT::newGame(); good = f.score >= value - 100 || (depth > 1 && -search(other, x, false, depth - 1).score >= value - 50); }
+            plies += f.depth; depths[f.depth]++;
+            if (net && mode == "Net")
+            {
+                //the rule: what the depth shown is enough for has to be found. Wins: compared with a new full search of that depth
+                const bool mate = Ev::isCheckmate(f.score); bool kept = true;
+                if (!limited) kept = f.depth == depth + extra;
+                if (f.depth >= depth)
+                {
+                    within++;
+                    if (kind == 'm') kept = kept && good;
+                    else if (!mate) { TT::newGame(); const Found e = search(s, b, false, f.depth); if (e.move != f.move) { Board x; x.play(b, f.move); static Searcher other; TT::newGame(); kept = kept && f.depth > 1 && -search(other, x, false, f.depth - 1).score >= e.score - 40; } }
+                }
+                if (mate && (kind != 'm' || f.score < 0 || Ev::mateDistance(f.score) != value)) { falseMates++; std::printf("  mate in %d shown at depth %d: %s\n", Ev::mateDistance(f.score), f.depth, fen.c_str()); }
+                if (!kept && broken++ < 5) std::printf("  RULE BROKEN at depth %d: %s (needs %d, wanted %d, got %d by %s)\n", f.depth, fen.c_str(), depth, value, f.score, moveName(f.move).c_str());
+            }
             if (kind == 'm' && !good && f.score > 0 && Ev::isCheckmate(f.score)) longer++;
             auto& [right, all] = by[kind == 'm' ? value : depth]; all++; right += good;
-            if (!good && shown++ < 3) std::printf("  missed at depth %d: %s (wanted %d, got %d by %s)\n", depth + extra, fen.c_str(), value, f.score, moveName(f.move).c_str());
+            if (!good && !limited && shown++ < 3) std::printf("  missed at depth %d: %s (wanted %d, got %d by %s)\n", depth + extra, fen.c_str(), value, f.score, moveName(f.move).c_str());
         }
         std::fclose(in); int right = 0, all = 0; std::printf("%s%s:", a[2].c_str(), extra ? (" +" + std::to_string(extra) + " plies").c_str() : "");
         for (auto& [k, v] : by) { std::printf("  %d: %d of %d", k, v.first, v.second); right += v.first; all += v.second; }
         if (longer) std::printf("  (%d more with a longer mate)", longer);
         std::printf("  together %d of %d (%.2f%%), %.1f s\n", right, all, 100.0 * right / std::max(1, all), std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+        if (net && mode == "Net") std::printf("  depth shown: %.1f on average, enough for %d puzzles, rule broken in %d, other mates shown %d\n", plies / std::max(1, all), within, broken, falseMates);
+        if (net && mode == "Net") { std::printf("  depths:"); for (auto& [d, count] : depths) std::printf(" %d:%d", d, count); std::printf("\n"); }
         if (net) g_engine->quit();
     }
     else { std::printf("puzzles mates | wins | test ...  (see the top of puzzles.cpp)\n"); return 1; }
