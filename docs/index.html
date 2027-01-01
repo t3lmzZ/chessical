@@ -168,8 +168,6 @@ details table{margin-top:8px}
 .err{position:absolute;top:50%;height:2px;margin-top:-1px;border-radius:2px}
 .dot{position:absolute;top:50%;width:12px;height:12px;margin:-6px 0 0 -6px;border-radius:50%;box-shadow:0 0 0 2px var(--card)}
 .err.s1,.dot.s1{background:var(--s1)}.err.s2,.dot.s2{background:var(--s2)}.err.n,.dot.n{background:#8d8374}
-.versus{display:grid;grid-template-columns:minmax(0,8.2em) minmax(0,1fr) auto;gap:10px 14px;align-items:center}.versus .lab{font-size:15px;color:var(--ink2);line-height:1.25}.versus .wdl{margin:0;height:18px}.versus .res{font-size:14px;color:var(--ink2);font-variant-numeric:tabular-nums;text-align:right;white-space:nowrap}.versus .res b{color:var(--ink);display:inline-block;min-width:2.8em}
-@media (max-width:600px){.versus{grid-template-columns:minmax(0,1fr) auto;gap:4px 12px}.versus .wdl{grid-column:1/-1;grid-row:auto;order:0;margin-bottom:10px}.versus .res{grid-column:2}}
 .dval{position:absolute;top:2px;transform:translateX(-50%);font-size:16px;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}
 .dval small{font-weight:400;font-size:14px;color:var(--ink2)}
 .axis{position:relative;display:block;height:24px;margin-right:16px;font-size:13px;color:var(--ink2);font-variant-numeric:tabular-nums}
@@ -284,58 +282,27 @@ footer a{color:var(--wood-ink)}
 <section class="band alt" id="strength">
   <div class="wrap">
     <h2>About 3635 on the CCRL Blitz scale</h2>
-    <p class="lead">Chessical next to the latest Leorik, the original Leorik 1.0 that it is based on, and the engines it was tested against. Chessical's number is our own estimate, not an official CCRL rating.</p>
+    <p class="lead">Chessical next to Stockfish and Komodo, two of the best-known chess engines, and to Leorik: its latest release and the original 1.0 that Chessical is based on. Chessical's number is our own estimate, not an official CCRL rating.</p>
     <div class="chart" style="margin-top:30px">
       <h3>Rating</h3>
       <p class="cap">CCRL Blitz scale, 1 thread. All ratings except Chessical's are from the CCRL list of 27 December 2026. The lines show the uncertainty, for Chessical from chance only.</p>
-      <div class="dots" role="img" aria-label="Rating on the CCRL Blitz scale: Chessical 2.1 3635, Berserk 8.5 3576, Berserk 7 3520, Leorik 3.2 (latest) 3489, Berserk 4.4.0 3335, Zahak 10.0 3334, Weiss 2.0 3319, Leorik 1.0 (original) 2100. Chessical's is an own estimate, the others are from CCRL">
+      <div class="dots" role="img" aria-label="Rating on the CCRL Blitz scale: Stockfish 19 3793, Komodo Dragon 3.3 3729, Chessical 2.1 3635, Leorik 3.2 (latest) 3489, Leorik 1.0 (original) 2100. Chessical's is an own estimate, the others are from CCRL">
+        <span class="lab">Stockfish 19</span>
+        <span class="dtrk" style="--n:5"><span class="err n" style="left:89.20%;width:0.90%"></span><span class="dot n" style="left:89.65%"></span><span class="dval" style="left:89.65%">3793</span></span>
+        <span class="lab">Komodo Dragon 3.3</span>
+        <span class="dtrk" style="--n:5"><span class="err n" style="left:86.10%;width:0.70%"></span><span class="dot n" style="left:86.45%"></span><span class="dval" style="left:86.45%">3729</span></span>
         <span class="lab"><b>Chessical 2.1</b></span>
-        <span class="dtrk" style="--n:6"><span class="err s1" style="left:89.17%;width:3.50%"></span><span class="dot s1" style="left:90.83%"></span><span class="dval" style="left:90.83%">3635</span></span>
-        <span class="lab">Berserk 8.5</span>
-        <span class="dtrk" style="--n:6"><span class="err n" style="left:86.89%;width:1.33%"></span><span class="dot n" style="left:87.56%"></span><span class="dval" style="left:87.56%">3576</span></span>
-        <span class="lab">Berserk 7</span>
-        <span class="dtrk" style="--n:6"><span class="err n" style="left:83.61%;width:1.67%"></span><span class="dot n" style="left:84.44%"></span><span class="dval" style="left:84.44%">3520</span></span>
+        <span class="dtrk" style="--n:5"><span class="err s1" style="left:80.25%;width:3.15%"></span><span class="dot s1" style="left:81.75%"></span><span class="dval" style="left:81.75%">3635</span></span>
         <span class="lab">Leorik 3.2 (latest)</span>
-        <span class="dtrk" style="--n:6"><span class="err s2" style="left:82.11%;width:1.22%"></span><span class="dot s2" style="left:82.72%"></span><span class="dval" style="left:82.72%">3489</span></span>
-        <span class="lab">Berserk 4.4.0</span>
-        <span class="dtrk" style="--n:6"><span class="err n" style="left:73.39%;width:1.56%"></span><span class="dot n" style="left:74.17%"></span><span class="dval" style="left:74.17%">3335</span></span>
-        <span class="lab">Zahak 10.0</span>
-        <span class="dtrk" style="--n:6"><span class="err n" style="left:73.67%;width:0.89%"></span><span class="dot n" style="left:74.11%"></span><span class="dval" style="left:74.11%">3334</span></span>
-        <span class="lab">Weiss 2.0</span>
-        <span class="dtrk" style="--n:6"><span class="err n" style="left:72.89%;width:0.78%"></span><span class="dot n" style="left:73.28%"></span><span class="dval" style="left:73.28%">3319</span></span>
+        <span class="dtrk" style="--n:5"><span class="err s2" style="left:73.90%;width:1.10%"></span><span class="dot s2" style="left:74.45%"></span><span class="dval" style="left:74.45%">3489</span></span>
         <span class="lab">Leorik 1.0 (original)</span>
-        <span class="dtrk" style="--n:6"><span class="err s2" style="left:4.44%;width:2.22%"></span><span class="dot s2" style="left:5.56%"></span><span class="dval" style="left:5.56%">2100</span></span>
+        <span class="dtrk" style="--n:5"><span class="err s2" style="left:4.00%;width:2.00%"></span><span class="dot s2" style="left:5.00%"></span><span class="dval" style="left:5.00%">2100</span></span>
         <span class="gap"></span>
-        <span class="axis"><span style="left:0.00%">2000</span><span style="left:16.67%">2300</span><span style="left:33.33%">2600</span><span style="left:50.00%">2900</span><span style="left:66.67%">3200</span><span style="left:83.33%">3500</span><span style="left:100.00%">3800</span></span>
+        <span class="axis"><span style="left:0.00%">2000</span><span style="left:20.00%">2400</span><span style="left:40.00%">2800</span><span style="left:60.00%">3200</span><span style="left:80.00%">3600</span><span style="left:100.00%">4000</span></span>
       </div>
       <p class="wdlkey"><span><i class="sw s1"></i> Chessical (own estimate)</span><span><i class="sw s2"></i> Leorik</span><span><i class="sw n"></i> other engines</span></p>
     </div>
-    <div class="chart" style="margin-top:22px">
-      <h3>Chessical against each of them</h3>
-      <p class="cap">32 games against each engine, 192 in all: 99 won, 90 drawn, 3 lost (75.0%). The numbers are won / drawn / lost and Chessical's score.</p>
-      <div class="versus" role="img" aria-label="Results of Chessical 2.1. Berserk 8.5: 2 won, 27 drawn, 3 lost; Berserk 7: 7 won, 25 drawn, 0 lost; Leorik 3.2: 19 won, 13 drawn, 0 lost; Berserk 4.4.0: 22 won, 10 drawn, 0 lost; Zahak 10.0: 24 won, 8 drawn, 0 lost; Weiss 2.0: 25 won, 7 drawn, 0 lost">
-        <span class="lab">Berserk 8.5</span>
-        <span class="wdl" title="2 won, 27 drawn, 3 lost"><span class="w" style="flex:2"></span><span class="d" style="flex:27"></span><span class="l" style="flex:3"></span></span>
-        <span class="res">2 / 27 / 3 <b>48%</b></span>
-        <span class="lab">Berserk 7</span>
-        <span class="wdl" title="7 won, 25 drawn, 0 lost"><span class="w" style="flex:7"></span><span class="d" style="flex:25"></span></span>
-        <span class="res">7 / 25 / 0 <b>61%</b></span>
-        <span class="lab">Leorik 3.2</span>
-        <span class="wdl" title="19 won, 13 drawn, 0 lost"><span class="w" style="flex:19"></span><span class="d" style="flex:13"></span></span>
-        <span class="res">19 / 13 / 0 <b>80%</b></span>
-        <span class="lab">Berserk 4.4.0</span>
-        <span class="wdl" title="22 won, 10 drawn, 0 lost"><span class="w" style="flex:22"></span><span class="d" style="flex:10"></span></span>
-        <span class="res">22 / 10 / 0 <b>84%</b></span>
-        <span class="lab">Zahak 10.0</span>
-        <span class="wdl" title="24 won, 8 drawn, 0 lost"><span class="w" style="flex:24"></span><span class="d" style="flex:8"></span></span>
-        <span class="res">24 / 8 / 0 <b>88%</b></span>
-        <span class="lab">Weiss 2.0</span>
-        <span class="wdl" title="25 won, 7 drawn, 0 lost"><span class="w" style="flex:25"></span><span class="d" style="flex:7"></span></span>
-        <span class="res">25 / 7 / 0 <b>89%</b></span>
-      </div>
-      <p class="wdlkey"><span><i class="sw s1"></i> won</span><span><i class="sw n"></i> drawn</span><span><i class="sw s2"></i> lost</span></p>
-    </div>
-    <p class="note" style="margin-top:22px">The ratings of the other engines are those of the <a href="https://computerchess.org.uk/ccrl/404/">CCRL Blitz list</a>. Chessical's was calculated from the games above. Against Berserk 8.5 alone the result was about even; the estimate comes from all six opponents together. The conditions: 1 thread each, 64 MB hash, no pondering, 60 seconds + 0.6 seconds per move, on an Intel Core i5-13450HX. The range of 3605 to 3668 covers chance only. These games are shorter than CCRL's (2 minutes + 1 second), so an official rating can differ. Leorik 1.0 did not play in these games.</p>
+    <p class="note" style="margin-top:22px">The ratings of the other engines are those of the <a href="https://computerchess.org.uk/ccrl/404/">CCRL Blitz list</a>. Chessical's comes from 192 games (99 won, 90 drawn, 3 lost) against six engines that CCRL rates from 3319 to 3576: Leorik 3.2, Berserk 8.5, 7 and 4.4.0, Zahak 10.0 and Weiss 2.0. It has not played Stockfish, Komodo or Leorik 1.0 in these games. The conditions: 1 thread each, 64 MB hash, no pondering, 60 seconds + 0.6 seconds per move, on an Intel Core i5-13450HX. The range of 3605 to 3668 covers chance only. These games are shorter than CCRL's (2 minutes + 1 second), so an official rating can differ.</p>
   </div>
 </section>
 

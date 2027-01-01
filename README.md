@@ -21,18 +21,15 @@ Leorik 1.0 is the original, written in C#.
 
 Next to other engines, on the CCRL Blitz scale with 1 thread. All ratings except Chessical's are from the CCRL list of 27 December 2026:
 
-| Engine | Rating | Chessical 2.1 against it (won, drawn, lost) |
-|---|---|---|
-| **Chessical 2.1** | **3635** (own estimate) | |
-| Berserk 8.5 | 3576 | 2, 27, 3 |
-| Berserk 7 | 3520 | 7, 25, 0 |
-| Leorik 3.2 (latest release) | 3489 | 19, 13, 0 |
-| Berserk 4.4.0 | 3335 | 22, 10, 0 |
-| Zahak 10.0 | 3334 | 24, 8, 0 |
-| Weiss 2.0 | 3319 | 25, 7, 0 |
-| Leorik 1.0 (original) | 2100 | not played |
+| Engine | Rating |
+|---|---|
+| Stockfish 19 | 3793 |
+| Komodo Dragon 3.3 | 3729 |
+| **Chessical 2.1** | **3635** (own estimate) |
+| Leorik 3.2 (latest release) | 3489 |
+| Leorik 1.0 (original) | 2100 |
 
-The rating of Leorik 1.0 is the one [CCRL](https://computerchess.org.uk/ccrl/404/) publishes. Chessical's is our own measurement and an estimate: 192 games with 99 wins, 90 draws and 3 losses (75.0%). That gives 3635, with a range of 3605 to 3668 that covers chance only.
+The ratings of the other engines are those that [CCRL](https://computerchess.org.uk/ccrl/404/) publishes. Chessical's is our own measurement and an estimate: 192 games with 99 wins, 90 draws and 3 losses (75.0%). That gives 3635, with a range of 3605 to 3668 that covers chance only.
 
 - **Opponents:** six engines with CCRL Blitz ratings of 3319 to 3576, 32 games each: Berserk 8.5, Berserk 7, Leorik 3.2, Berserk 4.4.0, Zahak 10.0 and Weiss 2.0.
 - **Conditions:** 1 thread each, 64 MB hash, no pondering, 60 seconds + 0.6 seconds per move, on an Intel Core i5-13450HX.
